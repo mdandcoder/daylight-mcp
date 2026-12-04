@@ -9,10 +9,12 @@
  * Run:  node --test test/injection-safety.test.mjs
  */
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, after } from "node:test";
 import { readFileSync } from "node:fs";
 import { timingSafeEqual } from "node:crypto";
-import { escJsSingleQuote, escAppleScriptString } from "../safari.js";
+import { escJsSingleQuote, escAppleScriptString, cleanupHelper } from "../safari.js";
+// safari.js starts its native helper when it loads; stop it, or this file never ends.
+after(cleanupHelper);
 
 // Quote/backslash breakout vectors (the real JS-injection risk). Raw newlines are NOT here:
 // they can't execute code (just truncate the literal) and are flattened to spaces by runJS

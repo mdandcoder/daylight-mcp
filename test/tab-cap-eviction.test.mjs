@@ -23,7 +23,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-// ownership-state.js persists to ~/.safari-mcp — point HOME at a throwaway dir first.
+// ownership-state.js persists to ~/.daylight-mcp — point HOME at a throwaway dir first.
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-evict-"));
 process.env.HOME = tmpHome;
 const own = await import("../ownership-state.js");
@@ -185,6 +185,7 @@ const serverSource = [
 
 function makeServer({ send, profile = true, extension = true, safari = {}, maxTabs = 6 }) {
   const deps = {
+    _BRIDGE_OFF: false, // the extension paths, which run only with the bridge on (Daylight keeps it off)
     sendToExtension: send,
     _extensionConnected: extension,
     _preferAppleScript: profile,

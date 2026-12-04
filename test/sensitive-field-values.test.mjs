@@ -121,7 +121,7 @@ function safariFn(name, deps) {
 
 // Runs a page script the way runJS hands it to Safari: comment-only lines dropped, one line.
 const runJSIn = (window) => async (js) =>
-  window.eval(js.replace(/^\s*\/\/[^\n]*$/gm, "").replace(/\n/g, " ").replace(/\r/g, "").replace(/\t/g, " "));
+  window.eval(js.replace(/(^|\n)[ \t]*\/\/[^\n]*/g, "$1").replace(/\n/g, " ").replace(/\r/g, "").replace(/\t/g, " "));
 
 const runSafari = (name, args, deps = {}) => {
   const window = page();

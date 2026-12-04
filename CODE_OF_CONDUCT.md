@@ -42,8 +42,10 @@ an individual is officially representing the community in public spaces.
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the community leaders responsible for enforcement at
-**info@achiya-automation.com**.
+reported privately to the community leaders responsible for enforcement:
+open the repository's **Security and quality** tab on GitHub (called
+**Security** on older GitHub pages), click **Report a vulnerability**, and say
+that it is a Code of Conduct report. Only the maintainers can read it.
 
 All complaints will be reviewed and investigated promptly and fairly.
 

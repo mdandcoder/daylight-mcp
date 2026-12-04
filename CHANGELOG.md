@@ -1,11 +1,98 @@
 # Changelog
 
-All notable changes to this project will be documented in this file.
+All notable changes to Daylight are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+and Daylight adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+Daylight is a fork of [safari-mcp](https://github.com/achiya-automation/safari-mcp). safari-mcp's own history, up to 2.24.2, follows Daylight's under [safari-mcp history](#safari-mcp-history).
 
 ## [Unreleased]
+
+## [0.1.0]
+
+The first Daylight version: safari-mcp 2.24.2 plus the changes below.
+
+### Added
+
+- **The visible agent overlay** (`visual-cursor.mjs`). Before each page action, a blue arrow glides to the target with a short label, and a status pill shows the agent's name, the numbered step and its `why`, then ✓ or ✗, then "Thinking…". A thin blue frame marks the page being driven. See [What you see](README.md#what-you-see) and [How it works](README.md#how-it-works).
+- The overlay sits in a closed shadow root in the top layer, above modal dialogs, popovers and fullscreen elements, and out of the page's text, snapshots and clicks. It works on pages with a strict Content Security Policy or Trusted Types, follows its target through scrolling, reflow, open shadow roots and same-origin iframes, and respects reduced motion.
+- The overlay is hidden while `safari_screenshot`, `safari_screenshot_element` and `safari_save_pdf` capture. `safari_evaluate`, `safari_eval_file`, `safari_paste_image` and `safari_handle_dialog` show a line in the pill.
+- Typed text reaches the page only as a preview of at most 28 characters, once the page has shown that the field is an ordinary one. Secret-looking fields, card- and ID-like values, frames and typing with no target get only the length. See [Private data](SECURITY.md#private-data).
+- **Stop.** A Stop button in the pill, Esc in the page, or **■ Stop agent** in the menu bar holds every later tool call that acts on a page, on any page and in any tab. Reads still run. A held call returns "STOPPED BY USER", which tells the agent not to act and to ask the user. See [Stop and Resume](SECURITY.md#stop-and-resume).
+- The server checks Stop before every page action, and again right before it acts, after the arrow's glide and the risky wait. `safari_run_script` checks before every step that is not a read, and shows its steps as their tools do. `safari_new_tab`, `safari_switch_tab`, `safari_close_tab`, `safari_wait_for_new_tab` and `safari_run_script`'s tab steps take the overlay off the tab the agent leaves, and put it back when the move does not happen.
+- A cue the page could not run, or answered with something that is not an answer, is followed by a bare Stop check that carries no agent text; a page that does not answer in time is not asked again. After a held check it did not answer, the session's held calls of the next 2 s are refused without asking it.
+- The Stop button takes clicks while actions run, except while an action of the agent's aims at a point under it, where it rests (also while the pill slides in). The second click of a double click on Stop, which lands on Resume, never resumes. After 25 idle seconds a small Stop stays at the top of the page.
+- The pill hangs from its right edge near the top centre, so its Stop button keeps its place whatever the pill says; on a narrow page, or with Safari's minimum font size, a long agent name is cut rather than move it, and what still does not fit spills out on the left.
+- A Stop pressed just before the page went away is kept in that tab's session storage, and one pressed while an action runs is read right after it.
+- **The menu bar item**, the helper's new `--stop-button` mode: a process of its own that names the agent (`DAYLIGHT_AGENT_NAME`). The server reads it before and after every page action, whatever page or tab the agent is on, so its Stop is not lost when a page opens another site. It starts again at the next page action if its process went away. See [The menu bar item](SECURITY.md#the-menu-bar-item).
+- **Resume in the menu bar.** While the agent is held, the item reads **■ Agent stopped** and carries a menu whose one entry, **▶ Resume agent**, lets it go on at once, even with no tab left to show a Resume button in. A click on the item then only opens that menu, so a double click on Stop, or a second click made to be safe, never resumes.
+- **Resume on the page** needs the one-time proof that a click on the overlay's Resume button leaves, and then your Resume in a macOS dialog of its own `osascript` process. "Keep stopped" is the default, and no answer within 45 s keeps the Stop. The dialog names the agent and the host of its tab, and comes when the agent next acts, at most once every 5 s. See [Resume on the page](SECURITY.md#resume-on-the-page).
+- A Resume pressed before the server has read the Stop needs the dialog too. The server holds the agent until you answer, which decides that step, but for one rare race. Until then the page answers every Stop check as stopped, so a parallel call is refused whatever order the answers come in. If the page moves within its site before that step, the new page shows Stopped, and a Resume there brings the dialog.
+- A menu bar Resume lets go a page's Stop the server has read, also once the page has moved within its site, and a page Resume of such a Stop, with no dialog. A page Resume of a Stop the server has not read still brings the dialog.
+- A menu bar Stop drops every page Resume not confirmed yet, since the item cannot tell which came first: the next step is refused with no dialog, and a dialog already open keeps the Stop. A menu bar Resume read after that Stop ends this.
+- Once the server has read a Stop, a page that stops answering, flips the overlay back or fakes the Resume click releases nothing. Before that, a faked Resume click brings the dialog too, but such a page can still make the Stop go unseen. The server keeps only finite numbers from a page's answers and waits at most 1 s for a glide it reports. See [What a hostile page can still do](SECURITY.md#what-a-hostile-page-can-still-do).
+- **HTTP daemon mode:** each session has its own Stop, and the one menu bar item holds them all, also a session that starts later (a client that reconnects). Its Resume, offered while every session is held, lets them all go on; the "STOPPED BY USER" answer says so, and how to get there while another session runs. An ended session no longer counts, and its page's Stop goes with it. See [HTTP daemon mode](SECURITY.md#http-daemon-mode).
+- **Risky clicks.** A click on a Send, Pay or Delete style button, or a key press that sends, turns the arrow red, adds "may be irreversible" to the pill and waits `DAYLIGHT_RISK_MS` (500 ms) while Stop still works, then checks Stop again. The built-in words are English. A click on a checkbox, radio, switch or form field is never risky. See [The risky-click wait](SECURITY.md#the-risky-click-wait).
+- **The `why` argument**, an optional string on every tool that shows the arrow and on `safari_fill_form` and `safari_fill_and_submit`. The pill shows it, cut to 80 characters. Page scripts can read it, so its description tells agents never to put passwords, codes, card numbers or other private data in it.
+- **Settings:** `DAYLIGHT_AGENT_NAME`, `DAYLIGHT_RISK_MS`, `DAYLIGHT_RISKY_WORDS`, `DAYLIGHT_SECRET_WORDS`, `DAYLIGHT_VISUAL`, `DAYLIGHT_SHOW_TAB`, `DAYLIGHT_NO_HELPER` and `DAYLIGHT_SILENT_INSTALL`, plus `DAYLIGHT_TEST_RESUME` and `DAYLIGHT_TEST_UI` for tests only. The README describes them.
+- **`safari_new_tab` shows the agent's tab.** The new tab becomes the current tab of the window it opened in, found there by the session's marker (never by a bare index or as the front window), without activating Safari, so the overlay can be watched. `DAYLIGHT_SHOW_TAB=0` or `DAYLIGHT_VISUAL=0` keeps it in the background.
+- **Native typing as key events.** `safari_native_type` into rich editors and cross-origin frames, and the native fallbacks of `safari_fill` and `safari_type_text`, send key events that carry the text (the helper's new `typeText` command). They used the clipboard and Cmd+V, which macOS 26 does not paste while Safari is in the background. The clipboard is no longer touched, and the field is read back, so text that did not arrive is reported.
+- The demo: `media/demo.mp4`, `media/demo.gif`, `media/poster.png`, and `demo/index.html`, the made-up page they were recorded on.
+- **One-click installs.** `daylight.mcpb` for Claude Desktop, attached to each GitHub release and built by `scripts/build-mcpb.mjs` (the npm package's files, its production dependencies, `media/icon.png` and a manifest), and Add to Cursor and Install in VS Code links in the README.
+- `SECURITY.md` and `CHANGELOG.md` in the npm package, since the README links to them.
+- Tests: `test/overlay-page.test.mjs` and `test/overlay-driver.test.mjs` (on `test/overlay-harness.mjs`), `test/overlay-hooks.test.mjs`, `test/bridge-off.test.mjs`, `test/native-keys-fronted.test.mjs`, `test/page-script-escaping.test.mjs`, `test/risky-words.test.mjs`, `test/doc-claims.test.mjs` and `test/postinstall.test.mjs`, plus end-to-end suites in `e2e/` that drive a real Safari, the menu bar item and the Resume dialog.
+
+### Changed
+
+- Dependencies: `ws` 8.23.1 and, through the MCP SDK, `cross-spawn` 7.1.2, for the two advisories `npm audit` reported.
+- **New name.** The npm package and its command are `daylight-mcp`, and the MCP server calls itself `daylight-mcp`. The startup banner, log lines, errors and `safari_doctor` say Daylight, the banner has no GitHub star line, the postinstall message is Daylight's (with README's MCP config), and the package metadata carries no upstream links or funding.
+- **The native helper is `daylight-helper`** (was `safari-helper`, a name that read like an Apple component in macOS privacy settings). Its codesign identifier is `daylight-mcp.helper` (was `com.achiya-automation.safari-mcp`).
+- **The Safari extension bridge is off** (`_BRIDGE_OFF` in `index.js`). Every page action takes the AppleScript and native helper path, which the overlay and its Stop check take too. With the bridge on, an action could reach a page the overlay could not reach, and another process holding the proxy token could drive the extension through this server. See [No Safari extension](README.md#no-safari-extension).
+- With the bridge off, nothing listens on its ports (9224 and 9223): there is no pairing and no proxying through another server's bridge, and the server creates and reads no bridge token files. Nothing waits for the extension (`safari_native_click` waited 4 s on every call), and `safari_new_tab` no longer says to wait for it.
+- A tab receipt passed to a tool is refused with an explanation: adopting it cleared the session's tab, and every later call failed. Tool descriptions no longer offer receipts or describe the extension path, `safari_doctor` reports the bridge as off, and `safari_reload_extension` only reports that the extension is not in use. `safari_list_frames` and `safari_evaluate`'s `frame`, which need the extension, say so and are refused.
+- **Daylight's own state directory**, `~/.daylight-mcp` (was safari-mcp's `~/.safari-mcp`), for its record of which pages its agents opened, the HTTP daemon's session id, the banner's state and the focus-restore trace. It no longer shares these files with an installed safari-mcp.
+- **`safari_doctor`, the helper and `postinstall` send the macOS permissions to the app the MCP client runs in**, never to the helper. Under launchd, they send them to node, and to `daylight-helper` too if a check still fails. The advice to enable `daylight-helper` in place of that app is gone, and so are the claim that its codesign identifier keeps the Accessibility grant and the startup warning about that identifier. See [The native helper](SECURITY.md#the-native-helper).
+- `safari_doctor` still reports the helper's identifier, as a sign of a build that skipped `scripts/build-helper.sh`. Its Screen Recording line names the tools that fail without it and no longer points to extension screenshots.
+- **`SAFARI_PROFILE` stops the server at startup** with an explanation. A named profile is driven only through the extension, so every call would have waited for an extension that never connects.
+- **`safari_click` reports instead of escalating.** When a synthetic click has no visible effect within about a second, it says so instead of firing a native click on its own. On macOS 26 that press landed on whatever window was on top at that point, and a slow handler that had already run got a second click.
+- A hidden, disabled or zero-size element gets "Not clicked" (nothing is sent), and a form stopped by an invalid field gets "Not submitted".
+- **Native input is refused rather than misdirected.** Native keys and typing need the agent's window to be Safari's front window (and Safari to be the frontmost app when no window is known), and a click at a screen point (the file dialog) needs that Safari window to be on top at that point.
+- Selector lookups take the first visible match (page, open shadow roots, same-origin iframes), so a tool acts on the element the arrow shows, not on a hidden copy earlier in the page.
+- The helper is replaced after 3 consecutive timeouts (was 5), and a late "timed out" reply no longer counts as a sign of life.
+- safari-mcp's `test-daemon-session-id.mjs` moved into `test/daemon-session-id.test.mjs`, so `npm test` runs it.
+
+### Fixed
+
+- Page JavaScript that reaches the page after its caller gave up does nothing. Behind a page's `alert()` or `confirm()`, queued scripts used to run when the dialog closed, among them clicks the caller had already reported as failed. The helper also drops a queued script whose time has run out and runs AppleScript on its main thread with a real run loop. Arming that guard leaves a tool's arguments unchanged.
+- One click event per click. A `.click()` plus a dispatched click ran handlers twice (toggles flipped back, forms submitted more than once), and a `location.href` assignment after a link click loaded links twice. Checkboxes, radios, labels and submit buttons go through a real click.
+- A click on a custom switch or checkbox (a real input at opacity 0) reaches the input, and a click never climbs to a container much larger than its element.
+- A ref whose element is gone is found again only when exactly one visible element fits; otherwise the agent is told to take a new snapshot. Text matches prefer what a person could click (on screen and on top), and the options of a closed `<select>` no longer match.
+- `safari_press_key` sends the legacy `keyCode` and `which`. Enter submits the way Safari does (it clicks the form's first submit button, or submits a form with a single text field), presses a focused button or summary and follows a focused link. Tab moves only to elements that can take focus, and Space presses a focused button, checkbox, radio or summary.
+- `safari_fill` and `safari_fill_form` no longer blur comboboxes and autocomplete fields, which cleared what was typed. `safari_fill_form` values arrive as written (`O'Brien`, line breaks), and a quote or backslash around the 20th character of a value no longer breaks `safari_fill`.
+- `safari_type_text` with a selector fails when the element is missing or cannot take focus, instead of typing into the field that had focus before.
+- `safari_fill_and_submit` without a submit selector clicks the first submit button of the filled form, not the first one on the page.
+- The page helpers are checked before every action. A page that had navigated on its own left the next click or fill without them, and it did nothing.
+- `safari_go_back`, `safari_go_forward` and `safari_reload` claim the URL they land on, so the next call is not refused as "not opened by this MCP session".
+- **Native keys go to the agent's tab.** The native fallbacks of `safari_type_text` and `safari_fill`, `safari_press_key`'s Cmd+V into a cross-origin frame and `safari_replace_editor`'s Monaco fallback measured the front window. With another Safari window in front, the keys went there, and in the agent's window they went to the tab the user had selected. They now run with the agent's tab selected and are refused while another Safari window is in front.
+- `safari_replace_editor`'s Monaco fallback types the text as key events and reads the editor back, falling through to the next way when the text differs. It used the clipboard and Cmd+V, which a background Safari ignores on macOS 26, and reported success unchecked.
+- **Tool arguments stay data.** runJS's comment stripper took U+2028 and U+2029 for line starts, so an argument with one of them followed by `//` lost the rest of its line, closing quote included. `safari_verify_state`, which escaped `expected` only for quotes, backslashes and newlines, then ran it as page code, and Stop does not hold a read tool.
+- **Native input of two HTTP sessions no longer mixes.** The native-input section (the session's tab selected, its window measured) kept its depth and its window in process-wide variables. So while one session's step ran, another session's native keys skipped selecting its own tab and went to the first session's tab. One such section now runs at a time, and what it selected lives in its own async context.
+- `npm test` exits on its own and leaves no process behind. With `--test-force-exit` the runner left test processes running, each holding a helper, and cut its own report short.
+
+### Removed
+
+- Upstream's directory listings and manifests: `glama.json`, `server.json`, `smithery.yaml`, `smithery-entry.js`, `mcp.json`, `.mcp.json` and the `Dockerfile`.
+- The `xcode/` container app, `scripts/release-app.sh`, `scripts/embed-bridge-token.sh` and its test, `cli.js` with the `pair` command, and `test/bridge-port-takeover.test.mjs` (replaced by `test/bridge-off.test.mjs`).
+- `extension/` from the npm package. The directory stays in the repository because upstream's unit tests read it; its new `README.md` says so.
+- `.github/FUNDING.yml`, `.github/CODEOWNERS`, and the publish, OpenSSF Scorecard and stale-PR workflows. Publishing is manual for now.
+- Upstream's blog posts and covers, `social-preview.png`, `.launch/` and `assets/`.
+
+---
+
+# safari-mcp history
+
+Everything below is the changelog of [safari-mcp](https://github.com/achiya-automation/safari-mcp) up to 2.24.2, the version Daylight is based on, kept as its author wrote it. Commands, files, issue numbers and links in it (`npx safari-mcp`, the extension app, pairing) refer to safari-mcp, not to Daylight.
 
 ## [2.24.2] - 2026-11-24
 

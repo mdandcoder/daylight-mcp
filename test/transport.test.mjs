@@ -7,8 +7,11 @@
  * Run:  node --test test/transport.test.mjs
  */
 import assert from "node:assert";
-import { test } from "node:test";
+import { test, after } from "node:test";
 import { planTransport } from "../transport.js";
+import { cleanupHelper } from "../safari.js";
+// safari.js starts its native helper when it loads; stop it, or this file never ends.
+after(cleanupHelper);
 
 test("defaults to stdio when SAFARI_MCP_HTTP is unset", () => {
   assert.deepEqual(planTransport({}), { kind: "stdio" });

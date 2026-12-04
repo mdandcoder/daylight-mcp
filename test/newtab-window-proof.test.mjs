@@ -334,7 +334,8 @@ for (const c of NEW_TABS) {
     assert.ok(heard && ours.name === heard, `the new tab carries ${ours.name}, not the marker newTab reported (${heard})`);
     assert.equal(s._st().activeTabMarker, heard);
     assert.ok(ours.spoof, "the new tab did not get the visibility spoof");
-    assert.deepEqual([info.url, info.tabIndex, s._st().activeTabIndex], [c.url || "about:blank", 2, 2], "newTab reported another tab");
+    // windowId: the window the tab was made in, which the overlay selects it in (safari.showSessionTab)
+    assert.deepEqual([info.url, info.tabIndex, info.windowId, s._st().activeTabIndex], [c.url || "about:blank", 2, MINE, 2], "newTab reported another tab");
 
     // A later write looks for the marker in the front window, the user's: it refuses rather than
     // run in their tab 2.
@@ -524,7 +525,7 @@ test("newTab stamps its tab through the subprocess when the helper fails the sta
   const app = userWindows();
   let failed = 0;
   const fast = async (script) => {
-    if (/String\(JSON\.stringify\(\{title:document\.title,url:location\.href\}\)\)/.test(script) && !failed++) throw new Error("safari-helper timeout");
+    if (/String\(JSON\.stringify\(\{title:document\.title,url:location\.href\}\)\)/.test(script) && !failed++) throw new Error("daylight-helper timeout");
     return app.run(script);
   };
   const s = loadSafari(app, { fast });

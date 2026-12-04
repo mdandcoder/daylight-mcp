@@ -35,27 +35,29 @@ if (window.__mcpVersion !== 7) {
     window.__mcpRootsDirty = false;
     return roots;
   };
-  window.mcpQuerySelectorDeep = function(selector) {
-    try {
-      var direct = document.querySelector(selector);
-      if (direct) return direct;
-    } catch (e) { return null; }
-    var roots = window.mcpCollectRoots();
-    for (var i = 1; i < roots.length; i++) {
-      try {
-        var found = roots[i].querySelector(selector);
-        if (found) return found;
-      } catch (e) {}
-    }
+  // Daylight: the first VISIBLE match (page, open shadow roots, same-origin iframes), else the first match.
+  // The first match alone acted on a hidden copy earlier in the page (a mobile menu's search box, a template)
+  // while the agent cursor pointed at the visible one. Every selector lookup of the tool goes through here.
+  window.mcpQueryVisible = function(selector) {
+    var first = null;
+    var scan = function(root) {
+      var list;
+      try { list = root.querySelectorAll(selector); } catch (e) { return null; }
+      for (var k = 0; k < list.length; k++) {
+        if (!first) first = list[k];
+        if (window.mcpIsVisible(list[k])) return list[k];
+      }
+      return null;
+    };
+    var roots = window.mcpCollectRoots(), hit = null, i;
+    for (i = 0; i < roots.length && !hit; i++) hit = scan(roots[i]);
     var iframes = document.querySelectorAll('iframe');
-    for (var i = 0; i < iframes.length; i++) {
-      try {
-        var doc = iframes[i].contentDocument;
-        if (doc) { var found = doc.querySelector(selector); if (found) return found; }
-      } catch (e) {}
+    for (i = 0; i < iframes.length && !hit; i++) {
+      try { var doc = iframes[i].contentDocument; if (doc) hit = scan(doc); } catch (e) {}
     }
-    return null;
+    return hit || first;
   };
+  window.mcpQuerySelectorDeep = function(selector) { return window.mcpQueryVisible(selector); };
   window.mcpElementFromPoint = function(x, y) {
     var el = document.elementFromPoint(x, y);
     while (el && el.shadowRoot) {
@@ -71,7 +73,10 @@ if (window.__mcpVersion !== 7) {
   window.mcpIsVisible = function(el) {
     if (!el || el.nodeType !== 1 || !el.isConnected) return false;
     var cs = window.getComputedStyle(el);
-    if (!cs || cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse' || parseFloat(cs.opacity) === 0) return false;
+    // Daylight: a transparent form control is still the control. Custom switches and checkboxes (MUI,
+    // Bootstrap, most design systems) keep the real input at opacity 0 over their drawing; treating it as
+    // hidden sent the click up to a page container and from there to whatever sat in its middle.
+    if (!cs || cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse' || (parseFloat(cs.opacity) === 0 && !/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName))) return false;
     var r = el.getBoundingClientRect();
     return r.width > 0 && r.height > 0;
   };
@@ -85,8 +90,20 @@ if (window.__mcpVersion !== 7) {
   };
   window.mcpPickActionable = function(el) {
     var node = el && el.nodeType === 1 ? el : (el && el.parentElement) || null;
+    var start = node, rs = start && start.getBoundingClientRect ? start.getBoundingClientRect() : null;
     while (node) {
-      if (window.mcpIsActionable(node) && node.matches && node.matches('a[href],button,input:not([type="hidden"]),textarea,select,summary,label,option,[role],[onclick],[tabindex],[contenteditable=""],[contenteditable="true"]')) return node;
+      if (window.mcpIsActionable(node) && node.matches && node.matches('a[href],button,input:not([type="hidden"]),textarea,select,summary,label,option,[role],[onclick],[tabindex],[contenteditable=""],[contenteditable="true"]')) {
+        // Daylight: never climb to a container far bigger than the element (a <main tabindex=-1>, a
+        // dialog, a landmark). Its middle is somewhere else on the page, so the click landed on whatever
+        // sat there. The element's own click still bubbles up to the container's handlers.
+        // Not above a real control, though: a full-width button or a wide listbox option stays the target
+        // (keeping its inner <span> sent React's click to the span, and MUI read the wrong option index).
+        if (node !== start && rs && !node.matches('a[href],button,input,select,textarea,summary,label,option,[role=button],[role=link],[role=option],[role=menuitem],[role=menuitemcheckbox],[role=menuitemradio],[role=tab],[role=checkbox],[role=radio],[role=switch],[role=treeitem]')) {
+          var ra = node.getBoundingClientRect();
+          if (ra.width > Math.max(rs.width * 4, 400) || ra.height > Math.max(rs.height * 4, 240)) return start;
+        }
+        return node;
+      }
       node = node.parentElement;
     }
     return el && el.nodeType === 1 ? el : null;
@@ -152,13 +169,12 @@ if (window.__mcpVersion !== 7) {
     return base;
   };
   window.mcpClick = function(el) {
+    window.__mcpLastClick = null;
     var target = window.mcpResolveTarget(el);
     if (!window.mcpIsActionable(target)) return false;
     var r = target.getBoundingClientRect();
     var x = r.left + r.width / 2, y = r.top + r.height / 2;
-    var beforeUrl = location.href;
     var anchor = target.closest ? target.closest('a[href]') : null;
-    var href = anchor && anchor.href && !anchor.href.startsWith('javascript:') ? anchor.href : '';
     // Dispatch from the LEAF under the click point, not from the actionable ancestor.
     // A real click's `event.target` is the topmost node at that pixel — the inner label —
     // while `currentTarget` is the <a>/<button>. Handlers that gate on e.target (Facebook's
@@ -185,44 +201,43 @@ if (window.__mcpVersion !== 7) {
     if (target.focus) { try { target.focus({ preventScroll: true }); } catch (e) { try { target.focus(); } catch (_) {} } }
     from.dispatchEvent(new PointerEvent('pointerup', { ...p, buttons: 0, pressure: 0 }));
     from.dispatchEvent(new MouseEvent('mouseup', { ...s, buttons: 0 }));
-    // .click() on an anchor (or a node inside one) triggers the browser's own navigation
-    // with target === the anchor, which is the exact shape the gate rejects. For anchors,
-    // let the dispatched event below carry the default action instead.
-    // A checkbox, a radio or a label bound to one toggles on the dispatched click below too,
-    // so .click() first toggled it twice and left it as it was. The extension path already
-    // dispatches a single click.
-    var toggles = (target.tagName === 'INPUT' && (target.type === 'checkbox' || target.type === 'radio')) ||
-      (target.tagName === 'LABEL' && !!target.control);
-    try {
-      if (!href && !toggles && typeof from.click === 'function') from.click();
-    } catch (e) {}
+    // Daylight: ONE click event. A `.click()` here plus the dispatched click below ran every click
+    // handler twice: a toggle button or <details> flipped straight back, and a form's submit handler ran
+    // three times with the requestSubmit at the end. The dispatched click carries the default action
+    // (follow the link, toggle the box, submit the form) by itself.
+    var form = target.closest ? target.closest('form') : null;
+    var submits = !!form && (target.type === 'submit' || (target.tagName === 'BUTTON' && target.type !== 'button' && target.type !== 'reset'));
+    var submitEv = null, changed = false;
+    var onSubmit = function(e) { submitEv = e; };
+    var onChange = function() { changed = true; };
+    if (submits) form.addEventListener('submit', onSubmit, true);
+    target.addEventListener('change', onChange, true);
     var clickEv = new MouseEvent('click', { ...s, buttons: 0 });
     var notPrevented = from.dispatchEvent(clickEv);
-    // Navigate only if nothing claimed the click. A handler that called preventDefault owns
-    // it — it just opened a dialog or pushed an SPA route, and forcing location.href here
-    // would tear that down. (dispatchEvent returns false iff preventDefault was called.)
-    if (href && notPrevented && location.href === beforeUrl) {
-      location.href = href;
-    }
-    // Vue v-model / Lit @change / framework-agnostic toggle sync — for checkbox/radio,
-    // Vue 3 listens for `change` via v-model; some Vue components subscribe to `input` instead.
-    // Native target.click() fires both, but in production-stripped Vue apps (no fiber/proxy
-    // visible), the reactivity sometimes misses the events when fired in the same microtask
-    // as a synthetic click. Belt-and-suspenders: re-dispatch input+change with composed:true
-    // and reset React's _valueTracker so subsequent submits see the new value.
-    if (target.tagName === 'INPUT' && (target.type === 'checkbox' || target.type === 'radio')) {
+    target.removeEventListener('change', onChange, true);
+    // Daylight: no `location.href = href` after the click. Safari's dispatched click follows the link by
+    // itself (measured), so that assignment loaded every link twice, sent the agent's own tab after a
+    // target=_blank link that had already opened its new tab, and fetched download links again.
+    // Checkbox / radio: the click's own activation fires input + change. They are sent again only when it
+    // did not (a framework that missed it), never when the page cancelled the toggle: twice flipped an
+    // Angular (change)="toggle()" straight back and saved twice.
+    if (target.tagName === 'INPUT' && (target.type === 'checkbox' || target.type === 'radio') && notPrevented && !changed) {
       try { if (target._valueTracker && typeof target._valueTracker.setValue === 'function') target._valueTracker.setValue(''); } catch (_e) {}
       var toggleOpts = { bubbles: true, cancelable: true, composed: true };
       target.dispatchEvent(new Event('input', toggleOpts));
       target.dispatchEvent(new Event('change', toggleOpts));
     }
-    // (Navigation is handled above, gated on notPrevented. A second unconditional
-    // `location.href = href` used to live here and fired even when a handler had called
-    // preventDefault — tearing down the dialog/route it had just opened.)
-    var form = target.closest ? target.closest('form') : null;
-    if (form && (target.type === 'submit' || (target.tagName === 'BUTTON' && target.type !== 'button' && target.type !== 'reset'))) {
+    // Submit here only if the click itself did not, and the page did not cancel the click.
+    if (submits && notPrevented && !submitEv) {
       try { form.requestSubmit ? form.requestSubmit(target.type === 'submit' ? target : undefined) : form.submit(); } catch (e) {}
     }
+    if (submits) form.removeEventListener('submit', onSubmit, true);
+    // For click()'s report: a link or a form that will load a page, or a submit an invalid field stopped.
+    var bad = submits && !submitEv && !form.noValidate && !target.formNoValidate ? form.querySelector(':invalid') : null;
+    window.__mcpLastClick = {
+      nav: notPrevented && (!!(anchor && /^https?:/i.test(anchor.href)) || !!(submitEv && !submitEv.defaultPrevented)),
+      invalid: bad ? (bad.getAttribute('aria-label') || bad.name || bad.id || bad.tagName.toLowerCase()) + ': ' + (bad.validationMessage || 'invalid') : ''
+    };
     return true;
   };
   window.mcpReactClick = function(el) {
@@ -259,6 +274,10 @@ if (window.__mcpVersion !== 7) {
     }
     // For React radio/checkbox inputs, onChange is the primary handler (not onClick)
     var isToggle = startNode.tagName === 'INPUT' && (startNode.type === 'radio' || startNode.type === 'checkbox');
+    // Daylight: a checkbox / radio goes through a real click too (React still gets onChange from it).
+    // Calling onChange with a made-up event moved MUI's drawing while the input itself stayed checked,
+    // so the page showed one state and a form would have sent the other.
+    if (isToggle) return false;
     function tryOnChange(propsObj, targetNode) {
       if (!isToggle || !propsObj.onChange) return false;
       var newChecked = startNode.type === 'radio' ? true : !startNode.checked;
@@ -283,6 +302,10 @@ if (window.__mcpVersion !== 7) {
     }
     var node = startNode;
     for (var depth = 0; depth < 15 && node; depth++) {
+      // Daylight: a label switches its control and a submit button sends its form only through a real
+      // click. Calling the nearest React handler further up instead skipped both: the tool said "Clicked"
+      // while the switch never moved and the form never went out.
+      if ((node.tagName === 'LABEL' && node.control) || (node.form && /^(submit|image)$/.test(node.type || ''))) return false;
       var pk = Object.keys(node).find(function(k) { return k.startsWith('__reactProps$'); });
       if (pk && node[pk] && tryProps(node[pk], node)) return true;
       var fk = Object.keys(node).find(function(k) { return k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'); });
@@ -308,29 +331,37 @@ if (window.__mcpVersion !== 7) {
     if (!reactFired || anchor) window.mcpClick(target);
     return target;
   };
+  // Daylight: a ref whose element is gone is re-found only when exactly one visible element fits. "First
+  // visible element with that aria-label / name / text" clicked row 1's Delete for row 5's after a list
+  // refresh, and the old screen position clicked whatever sits there now. A node that still carries the ref
+  // but now sits in a row with other content (a virtual list reusing it) is stale too. Nothing certain →
+  // null → "Element not found: ref=…", and the agent takes a fresh snapshot.
   window.mcpFindRef = function(ref) {
+    var m = window.__mcpRefs && window.__mcpRefs[ref];
+    var ROW = 'tr,[role=row],li,[role=listitem],[role=option],[role=treeitem]';
+    var rowOf = function(e) { var r = e.closest && e.closest(ROW); return r && r !== e ? window.mcpNormalizeText(r.innerText).substring(0, 40) : ''; };
+    var fits = function(e) { return !m || m.row === undefined || rowOf(e) === m.row; };
     var el = window.mcpQuerySelectorDeep('[data-mcp-ref="' + ref + '"]');
-    if (el) return el;
-    if (!window.__mcpRefs || !window.__mcpRefs[ref]) return null;
-    var m = window.__mcpRefs[ref];
-    if (m.id) { el = window.mcpFindByAttr('id', m.id); if (el) return el; }
-    if (m.testid) { el = window.mcpFindByAttr('data-testid', m.testid); if (el) return el; }
-    if (m.nameAttr) { el = window.mcpFindByAttr('name', m.nameAttr); if (el) return el; }
-    if (m.href) { el = window.mcpFindByAttr('href', m.href, 'a[href]'); if (el) return el; }
-    if (m.al) { el = window.mcpFindByAttr('aria-label', m.al); if (el) return el; }
-    if (m.ph) { el = window.mcpFindByAttr('placeholder', m.ph); if (el) return el; }
-    if (m.text) {
-      el = window.mcpFindText(m.text, true) || window.mcpFindText(m.text, false);
-      if (el) return el;
-    }
-    if (m.cx !== undefined && m.cy !== undefined) {
-      try {
-        window.scrollTo(window.scrollX, Math.max(0, m.cy - window.innerHeight / 2));
-      } catch (e) {}
-      el = window.mcpElementFromPoint(m.cx - window.scrollX, m.cy - window.scrollY);
-      if (el) return window.mcpPickActionable(el) || el;
-    }
-    return null;
+    if (el && fits(el)) return el;
+    if (!m) return null;
+    var only = function(list, test) {
+      var hit = null;
+      for (var i = 0; i < list.length; i++) {
+        var e = list[i];
+        if (!window.mcpIsVisible(e) || (m.tag && e.tagName !== m.tag) || !fits(e) || (test && !test(e))) continue;
+        if (hit) return null;
+        hit = e;
+      }
+      return hit;
+    };
+    var byAttr = function(attr, value, sel) {
+      if (!value) return null;
+      return only(document.querySelectorAll(sel || '[' + attr + ']'), function(e) { return (attr === 'href' ? e.href : e.getAttribute(attr)) === value; });
+    };
+    var want = m.text ? window.mcpNormalizeText(m.text).toLowerCase() : '';
+    return byAttr('id', m.id) || byAttr('data-testid', m.testid) || byAttr('name', m.nameAttr) || byAttr('href', m.href, 'a[href]') ||
+      byAttr('aria-label', m.al) || byAttr('placeholder', m.ph) ||
+      (want ? only(document.querySelectorAll(m.tag || '*'), function(e) { return window.mcpNormalizeText(e.getAttribute('aria-label') || e.innerText || e.value || '').toLowerCase().substring(0, 80) === want; }) : null);
   };
   window.mcpFindText = function(text, exact) {
     var needle = window.mcpNormalizeText(text);
@@ -341,7 +372,13 @@ if (window.__mcpVersion !== 7) {
       var r = target.getBoundingClientRect();
       var area = r.width * r.height;
       var interactive = target.matches && target.matches('a[href],button,input:not([type="hidden"]),textarea,select,summary,label,[role=button],[role=link],[role=tab],[onclick],[tabindex]');
-      var score = area + (interactive ? 0 : 1000000);
+      // Daylight: among same-text matches, what a person could click comes first: on screen and on top,
+      // then off screen, then covered (behind an open menu's backdrop, a modal, a banner). Smallest area
+      // alone picked an always-visible demo list's "My account" over the open menu's own item.
+      var cx = r.left + r.width / 2, cy = r.top + r.height / 2, place = 0;
+      if (cx < 0 || cy < 0 || cx > window.innerWidth || cy > window.innerHeight) place = 1e7;
+      else { var hit = window.mcpElementFromPoint(cx, cy); if (hit && hit !== target && !target.contains(hit) && !hit.contains(target)) place = 2e7; }
+      var score = area + place + (interactive ? 0 : 1e8);
       if (score < bestScore) { best = target; bestScore = score; }
     }
     var roots = window.mcpCollectRoots();
@@ -363,13 +400,17 @@ if (window.__mcpVersion !== 7) {
         var t = window.mcpNormalizeText(n.textContent);
         if (!t) continue;
         if (exact ? (t !== needle) : !t.includes(needle)) continue;
-        if (n.parentElement) consider(n.parentElement);
+        // Daylight: an option of a closed <select> is not text on the screen. Matching it picked the
+        // select itself (MUI's page: "Twenty" in a native select won over the open list's "Twenty"), and a
+        // click on a native select is refused.
+        if (n.parentElement && !n.parentElement.closest('option,optgroup,datalist')) consider(n.parentElement);
       }
     }
     if (!best) {
       var allEls = document.querySelectorAll('*');
       for (var i = 0; i < allEls.length; i++) {
         var el = allEls[i];
+        if (el.closest('select,datalist')) continue;
         var it = window.mcpNormalizeText(el.innerText);
         if (!it) continue;
         if (exact ? (it !== needle) : !it.includes(needle)) continue;

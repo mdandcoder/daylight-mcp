@@ -61,7 +61,7 @@ test("a legitimate empty return is still not an error", () => {
 // over a bridge that answers every command with one fixed result, and an AppleScript fallback
 // that only counts its calls.
 
-// ownership-state.js persists to ~/.safari-mcp — point HOME at a throwaway dir first.
+// ownership-state.js persists to ~/.daylight-mcp — point HOME at a throwaway dir first.
 const { mkdtempSync, rmSync } = await import("node:fs");
 const { tmpdir } = await import("node:os");
 const { join } = await import("node:path");

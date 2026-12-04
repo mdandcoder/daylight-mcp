@@ -5,7 +5,7 @@
 // on to keep the MCP session off the user's tabs.
 //
 // HOME is redirected to a throwaway dir BEFORE importing the module so its file I/O
-// (~/.safari-mcp/owned-tabs.json) never touches the real user's ownership state.
+// (~/.daylight-mcp/owned-tabs.json) never touches the real user's ownership state.
 import test, { after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, existsSync, readFileSync } from "node:fs";

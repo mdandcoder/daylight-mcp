@@ -1,12 +1,12 @@
-# Safari MCP Examples
+# Daylight Examples
 
-Practical examples showing how AI agents use Safari MCP tools via the Model Context Protocol.
+Practical examples showing how AI agents use Daylight's tools through the Model Context Protocol.
 
-**What makes Safari MCP unique:**
-- Uses your real Safari with all existing logins (Gmail, GitHub, Slack -- already authenticated)
-- Zero Chrome overhead -- native WebKit on Apple Silicon, ~60% less CPU
+**What Daylight gives an agent:**
+- Your real Safari with all existing logins (Gmail, GitHub, Slack -- already authenticated)
+- A visible overlay on every action: an arrow on the target, a status pill with the agent's reason, and a Stop button for you
 - 98 tools covering navigation, forms, screenshots, network, storage, accessibility, and more
-- Background operation -- Safari never steals window focus
+- Its own tabs, never yours: by default the agent works only in tabs it opened
 
 ## Examples
 
@@ -26,10 +26,16 @@ Each example shows MCP tool calls as JSON objects with:
 
 In practice, your MCP client (Claude Code, Cursor, etc.) sends these as standard MCP `tools/call` requests. The JSON format shown here is the arguments object.
 
+Tools that show the arrow also take an optional `why`, a short purpose shown to the user in the status pill:
+
+```json
+{ "tool": "safari_click", "arguments": { "text": "Save changes", "why": "to save the settings" } }
+```
+
 ## Tool prefix
 
-When used through an MCP client, tools are typically prefixed with the server name. For example:
-- Claude Code: `mcp__safari__safari_navigate`
+When used through an MCP client, tools are typically prefixed with the server name. For example, with the server added as `daylight`:
+- Claude Code: `mcp__daylight__safari_navigate`
 - Direct MCP: `safari_navigate`
 
 The examples below use the short form (`safari_navigate`) for readability.

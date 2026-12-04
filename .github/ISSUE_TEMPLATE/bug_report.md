@@ -4,12 +4,16 @@ about: Report a bug or unexpected behavior
 labels: bug
 ---
 
+<!-- A security problem? Please don't open an issue; report it privately as SECURITY.md describes. -->
+
 **Environment**
 
+- Daylight version:
 - macOS version:
-- Node.js version:
 - Safari version:
-- MCP client (e.g., Claude Code, Cursor, Windsurf):
+- Node.js version:
+- MCP client (e.g., Claude Code, Codex CLI, Cursor, VS Code):
+- Settings you changed (`DAYLIGHT_*`, `SAFARI_MCP_*`), if any:
 
 **Steps to Reproduce**
 
@@ -25,6 +29,10 @@ What you expected to happen.
 
 What actually happened. Include any error messages or logs.
 
+**Overlay**
+
+Did the arrow and the status pill appear? What did the pill say (✓, or ✗ and its message)?
+
 **Additional Context**
 
-Any other details — screenshots, relevant configuration, etc.
+Anything else: screenshots, relevant configuration, the output of the `safari_doctor` tool.

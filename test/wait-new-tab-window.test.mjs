@@ -36,7 +36,7 @@ import { join } from "node:path";
 import vm from "node:vm";
 import { answerMarkerScan, isMarkerScan, scriptWindowRef } from "./fake-safari-scripts.mjs";
 
-// ownership-state.js persists to ~/.safari-mcp — point HOME at a throwaway dir first.
+// ownership-state.js persists to ~/.daylight-mcp — point HOME at a throwaway dir first.
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-wait-"));
 process.env.HOME = tmpHome;
 const own = await import("../ownership-state.js");
@@ -139,7 +139,7 @@ function loadSafari(app) {
     "refreshTargetWindow", "console", "isSafariRunning", "safariNotRunningError",
     `${safariParts.replace(/^export /gm, "")}\nreturn { _st, ${safariExports.join(", ")} };`
   )(() => "s1", () => "sess0001-0000-4000-8000-000000000000", app.run, app.run, () => "front window", async () => {}, { error() {} },
-    async () => app.running !== false, () => new Error("Safari is not running. Open Safari manually before using Safari MCP tools."));
+    async () => app.running !== false, () => new Error("Safari is not running. Open Safari manually before using Daylight's tools."));
   // The session's tab is tab 2 of MINE, opened through AppleScript.
   Object.assign(s._st(), { hasOwnedTab: true, activeTabIndex: 2, activeTabURL: "https://app.example.org/login", activeTabMarker: OURS });
   return Object.assign(s, { saveFrontmostApp: async () => null, setFocusGuard() {}, restoreFocusIfStolen: async () => {} });
@@ -1377,7 +1377,7 @@ test("a scan that fails after the extension saw a tab open says the tab opened, 
 test("with Safari not running, a session with a tab of its own is told so", async () => {
   const app = safari();
   app.running = false;
-  app.run = async () => { throw new Error("Safari is not running. Open Safari manually before using Safari MCP tools."); };
+  app.run = async () => { throw new Error("Safari is not running. Open Safari manually before using Daylight's tools."); };
   const s = loadSafari(app);
   await assert.rejects(loadServer(s).safari_wait_for_new_tab({ timeout: 3000 }), /^Error: Safari is not running/);
 });

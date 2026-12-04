@@ -4,8 +4,9 @@
 // Extension is preferred. AppleScript is fallback when extension is not connected.
 
 import { execFile, spawn, spawnSync } from "node:child_process";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { promisify } from "node:util";
-import { tmpdir, homedir } from "node:os";
+import { tmpdir } from "node:os";
 import { join, dirname, resolve as resolvePath } from "node:path";
 import { readFile, writeFile, unlink, appendFile, mkdir } from "node:fs/promises";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
@@ -15,7 +16,7 @@ import { VIEWPORT_SCRIPT, SAFE_AREA_SCRIPT, PWA_SCRIPT, WEBKIT_COMPAT_SCRIPT, AL
 import { escJsSingleQuote, escAppleScriptString } from "./injected-escape.js";
 import { PAGE_FIELD_JS, redactMarkupFieldValues } from "./sensitive-fields.js";
 import { currentSessionId } from "./session-context.js";
-import { allowUserTabs } from "./ownership-state.js";
+import { allowUserTabs, OWNERSHIP_DIR } from "./ownership-state.js";
 // Extension bridge is handled by index.js (WebSocket server on port 9223)
 
 const execFileAsync = promisify(execFile);
@@ -33,8 +34,10 @@ export { escJsSingleQuote, escAppleScriptString };
 // ========== SWIFT HELPER DAEMON ==========
 // Persistent process — no subprocess spawn overhead (~5ms vs ~90ms)
 let _helperProc = null;
+let _stopButtonProc = null; // Daylight: the menu bar Stop (stopButton below)
+const _dialogs = new Set(); // Daylight: the Resume dialogs open now (confirmResume below)
 const _helperQueue = []; // callbacks waiting for responses
-let _helperConsecutiveTimeouts = 0; // Track consecutive timeouts — kill threshold lives where it's checked (currently 5)
+let _helperConsecutiveTimeouts = 0; // Track consecutive timeouts — kill threshold lives where it is checked (Daylight: 3)
 
 // ── Helper request correlation ────────────────────────────────────────────
 // The Swift helper finishes requests out of order on purpose: a native click must
@@ -111,8 +114,11 @@ function _drainHelperQueue(reason) {
 }
 
 function startHelper() {
+  // Daylight: DAYLIGHT_NO_HELPER=1 never starts the helper. Every script then runs through a plain osascript
+  // process (slower), and the native tools (keys, accessibility clicks and typing) are unavailable.
+  if (process.env.DAYLIGHT_NO_HELPER === "1") return;
   if (_helperProc) return; // idempotent — a respawn already won the race; don't orphan a daemon
-  const helperPath = join(__dirname, "safari-helper");
+  const helperPath = join(__dirname, "daylight-helper");
   try {
     _helperProc = spawn(helperPath, [], { stdio: ["pipe", "pipe", "ignore"] });
     let _buf = "";
@@ -162,7 +168,7 @@ function _scheduleRestart() {
   _restartCount++;
   // Exponential backoff: 500ms, 1s, 2s, 4s, max 10s
   const delay = Math.min(500 * Math.pow(2, _restartCount - 1), 10000);
-  console.error(`safari-helper crashed (restart #${_restartCount}, retrying in ${delay}ms)`);
+  console.error(`daylight-helper crashed (restart #${_restartCount}, retrying in ${delay}ms)`);
   _restartTimer = setTimeout(() => {
     _restartTimer = null;
     if (!_shuttingDown && !_helperProc) {
@@ -174,14 +180,18 @@ function _scheduleRestart() {
 }
 
 // ========== CLEANUP: kill helper when parent process exits ==========
-// Without this, safari-helper processes accumulate as zombies when MCP restarts
-function cleanupHelper() {
+// Without this, daylight-helper processes accumulate as zombies when MCP restarts.
+// Exported for tests: importing this module starts the helper, and a test file ends only once it is stopped.
+export function cleanupHelper() {
   _shuttingDown = true;
   if (_restartTimer) { clearTimeout(_restartTimer); _restartTimer = null; }
   if (_helperProc) {
     try { _helperProc.kill("SIGTERM"); } catch (_) {}
     _helperProc = null;
   }
+  try { _stopButtonProc?.kill("SIGTERM"); } catch (_) {}
+  // a dialog left up after the server is gone could only mislead
+  for (const d of _dialogs) try { d.kill("SIGTERM"); } catch (_) {}
 }
 // Signal handlers (SIGINT/SIGTERM/SIGHUP) are registered in index.js only.
 // cleanupHelper runs via process.on("exit"), which fires when index.js calls process.exit().
@@ -194,7 +204,7 @@ process.on("uncaughtException", (err) => { console.error("Uncaught:", err); clea
 // exit the whole MCP process, disconnecting every concurrent session. Log and
 // continue: the failed operation is localized, the process itself is healthy.
 process.on("unhandledRejection", (reason) => {
-  console.error("[Safari MCP] Unhandled rejection (non-fatal, continuing):", (reason && reason.stack) || reason);
+  console.error("[Daylight] Unhandled rejection (non-fatal, continuing):", (reason && reason.stack) || reason);
 });
 
 // ========== SAFARI RUNNING CHECK ==========
@@ -215,7 +225,7 @@ async function isSafariRunning() {
 }
 
 function safariNotRunningError() {
-  return new Error("Safari is not running. Open Safari manually before using Safari MCP tools.");
+  return new Error("Safari is not running. Open Safari manually before using Daylight's tools.");
 }
 
 // ========== CLIPBOARD LOCK ==========
@@ -320,7 +330,7 @@ const _LOG_FILE = '/tmp/safari-mcp-profile.log';
 function _logProfile(msg) {
   const ts = new Date().toISOString().replace('T', ' ').substring(0, 19);
   const line = `[${ts}] ${msg}\n`;
-  console.error(`[Safari MCP] ${msg}`);
+  console.error(`[Daylight] ${msg}`);
   appendFile(_LOG_FILE, line).catch(() => {});
 }
 
@@ -681,14 +691,38 @@ function _provenTabJS(marker, js, { positional, stamp, since = 0 }) {
 }
 
 // JavaScript for a double-quoted `do JavaScript "..."` literal, escaped as runJS escapes it.
+// Daylight: the comment stripper takes only a real newline as the start of a line. With /^…$/m, a
+// U+2028 or U+2029 inside a string literal (a tool argument, JSON.stringify leaves them raw) counted
+// as one too, and a "//" after it cut the rest of that line away: the literal came open and the rest of
+// the argument ran as page code. Every copy of this chain (runJS, runJSLarge, the helpers) does the same.
 function _doJSLiteral(js) {
   return js
-    .replace(/^\s*\/\/[^\n]*$/gm, '')  // Strip // comment-only lines before flattening
+    .replace(/(^|\n)[ \t]*\/\/[^\n]*/g, '$1')  // Strip // comment-only lines before flattening (only \n starts a line)
     .replace(/\\/g, "\\\\")
     .replace(/"/g, '\\"')
     .replace(/\n/g, " ")
     .replace(/\r/g, "")
     .replace(/\t/g, " ");
+}
+
+// Daylight: page JavaScript that reaches the page after its caller gave up does nothing. A page's
+// alert() / confirm() holds every Apple event sent to that tab, and when the dialog closed Safari ran
+// all of them: clicks the caller had long reported as failed (and maybe retried) among them. The guard
+// carries a sentinel that the transport (_osascriptFastHelper, osascript, runJSLarge) replaces with its
+// own deadline at the moment it sends, so the page refuses exactly when Node stops waiting. A script that
+// reaches no transport keeps the sentinel, which never trips. Both clocks must agree, so a page that
+// fakes one of them neither breaks the tool nor disarms the guard.
+const _STALE_SENTINEL = "9000000000000001";
+function _staleGuardJS() {
+  return `if(Date.now()>${_STALE_SENTINEL}&&!(performance.timeOrigin+performance.now()<=${_STALE_SENTINEL})){throw new Error('MCP_STALE')};`;
+}
+// Only the guard is armed, where it always sits: first in a `do JavaScript "…"` literal. A tool argument
+// cannot put an unescaped quote there, so the same digits in it (an account number typed into a field,
+// say), even the guard's whole text, reach the page unchanged.
+function _armStale(script, timeout) {
+  const guard = `do JavaScript "${_staleGuardJS()}`;
+  if (script.indexOf(guard) < 0) return script;
+  return script.split(guard).join(guard.split(_STALE_SENTINEL).join(String(Date.now() + Number(timeout || 10000))));
 }
 
 function _tabUnprovenError(op) {
@@ -727,11 +761,11 @@ async function _inTab(tab, js, { markerOnly = false, stamp = false, then = null,
   // A script that runs before the step's load stamps the page it is about to leave, once the marker
   // has proved it: a page the back/forward cache brings back later then carries __mcpTabMarker
   // (window.name may not survive the restore), and its old document proves it where step 3 cannot.
-  const byMarker = _doJSLiteral(_provenTabJS(tab.marker, js, { positional: false, stamp: stamp || markerOnly }));
+  const byMarker = _staleGuardJS() + _doJSLiteral(_provenTabJS(tab.marker, js, { positional: false, stamp: stamp || markerOnly }));
   const positional = markerOnly || !tab.fp || !tab.since ? "" : `		else if not skipped then
 			set k to ${tab.idx}
 			considering case
-				if my mcpFp(w, ${tab.idx}) is "${String(tab.fp).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}" then set r to do JavaScript "${_doJSLiteral(_provenTabJS(tab.marker, js, { positional: true, stamp, since: tab.since }))}" in tab ${tab.idx} of w
+				if my mcpFp(w, ${tab.idx}) is "${String(tab.fp).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}" then set r to do JavaScript "${_staleGuardJS()}${_doJSLiteral(_provenTabJS(tab.marker, js, { positional: true, stamp, since: tab.since }))}" in tab ${tab.idx} of w
 			end considering
 `;
   // The first `do JavaScript` goes to whatever tab sits at N: an error or a reply with no value
@@ -780,7 +814,10 @@ ${positional}		end if
 	end if
 ${then ? `	${then("tab k of w")}\n` : ""}	return (k as text) & linefeed & (my mcpFp(w, k)) & linefeed & r
 end tell`;
-  const res = String(await run(script, { timeout }));
+  const res = String(await run(script, { timeout }).catch((e) => {
+    if (/MCP_STALE/.test(String(e?.message))) throw new Error(`${tab.op}: timed out — the page ran the script too late (an open alert/confirm dialog or a busy page held it), so it did nothing`);
+    throw e;
+  }));
   if (res === _TAB_BUSY) {
     throw new Error(`${tab.op}: a tab of the session's window did not answer, so its tab cannot be proven yet; retry`);
   }
@@ -902,10 +939,10 @@ async function _userSwitchedAppsSince(opStartMs) {
 
 // Lightweight trace of every restore decision — confirms WHICH instance (pid)
 // restored focus and whether the user-active guard vetoed it. Best-effort; never
-// throws into the hot path. Tail ~/.safari-mcp/restore-trace.log to watch live.
-// Lives under ~/.safari-mcp, NOT __dirname (#81) — the package dir is wiped on
+// throws into the hot path. Tail ~/.daylight-mcp/restore-trace.log to watch live.
+// Lives under ~/.daylight-mcp (OWNERSHIP_DIR), NOT __dirname (#81) — the package dir is wiped on
 // reinstall and read-only in container/CI setups; mutable state doesn't belong there.
-const _RESTORE_TRACE = join(homedir(), ".safari-mcp", "restore-trace.log");
+const _RESTORE_TRACE = join(OWNERSHIP_DIR, "restore-trace.log");
 function _traceRestore(savedBundleId, decision) {
   mkdir(dirname(_RESTORE_TRACE), { recursive: true })
     .then(() => appendFile(_RESTORE_TRACE, `${new Date().toISOString()} pid=${process.pid} saved=${savedBundleId} -> ${decision}\n`))
@@ -1214,7 +1251,7 @@ async function _resolveSessionTab({ elsewhere = null } = {}) {
       // window.name, or it is in another window. Only the extension can mark its tab again.
       if (s.activeTabMarker === marker) s.activeTabMarker = null;
     }
-    console.error("[Safari MCP] This session's tab is not proven (no tab in the window carries its marker) — refusing to act on a tab by position or URL");
+    console.error("[Daylight] This session's tab is not proven (no tab in the window carries its marker) — refusing to act on a tab by position or URL");
     s.activeTabIndex = null;
     return { idx: null, win: null };
   }
@@ -1262,7 +1299,7 @@ async function _resolveTrackedTab(s) {
         // retargeted us at the LAST tab in the window — the user's. That predates the
         // identity marker (clamp: Mar 31, marker: v2.8.3 Apr 14) and guessed. Fail closed;
         // callers re-anchor via _assertNotFallingBackToUserTab's "re-run safari_new_tab" error.
-        console.error(`[Safari MCP] Tab identity lost (index ${_st().activeTabIndex} > tabCount ${tabCount}) — clearing index to avoid targeting the user's tab`);
+        console.error(`[Daylight] Tab identity lost (index ${_st().activeTabIndex} > tabCount ${tabCount}) — clearing index to avoid targeting the user's tab`);
         _st().activeTabIndex = null;
         return null;
       }
@@ -1299,7 +1336,7 @@ async function osascript(script, { timeout = 10000 } = {}) {
   const opStart = Date.now();
   const frontApp = shouldGuardFocus ? await _helperGetFrontApp() : null;
   try {
-    const { stdout } = await execFileAsync("osascript", ["-e", script], {
+    const { stdout } = await execFileAsync("osascript", ["-e", _armStale(script, timeout)], {
       timeout,
       maxBuffer: 10 * 1024 * 1024,
     });
@@ -1311,7 +1348,7 @@ async function osascript(script, { timeout = 10000 } = {}) {
       await refreshTargetWindow(true);
       if (_targetWindowRef !== oldRef) {
         const retryScript = script.replace(new RegExp(oldRef.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), _targetWindowRef);
-        const { stdout } = await execFileAsync("osascript", ["-e", retryScript], { timeout, maxBuffer: 10 * 1024 * 1024 });
+        const { stdout } = await execFileAsync("osascript", ["-e", _armStale(retryScript, timeout)], { timeout, maxBuffer: 10 * 1024 * 1024 });
         return stdout.trim();
       }
     }
@@ -1379,10 +1416,16 @@ function _osascriptFastHelper(script, timeout) {
       // consecutive-timeout counter instead of discarding the signal. Killing the daemon on a
       // slow page is pointless (the fresh daemon hits the same slow page) and disruptive.
       // Only a helper that NEVER replies (truly hung) accumulates timeouts with no late reply.
-      _replaceHelperCb(cb, () => { _helperConsecutiveTimeouts = 0; }); // late reply ⇒ alive
+      // Daylight: a late "AppleScript execution timed out (30s)" is no proof of life. The helper runs
+      // scripts one after another on its main thread, so one script stuck behind a page's alert() /
+      // confirm() holds every later one: each answers that error after 30 s and kept resetting this
+      // counter, the daemon was never replaced, and when the dialog closed the queued scripts ran,
+      // clicks the caller had long given up on (and maybe retried) among them. Killing the daemon drops
+      // that queue; after 3 misses instead of 5.
+      _replaceHelperCb(cb, (line) => { if (!/timed out/i.test(String(line))) _helperConsecutiveTimeouts = 0; }); // late real reply ⇒ alive
       _helperConsecutiveTimeouts++;
-      if (_helperConsecutiveTimeouts >= 5) {
-        console.error(`[Safari MCP] safari-helper: ${_helperConsecutiveTimeouts} consecutive timeouts with no late replies — killing daemon`);
+      if (_helperConsecutiveTimeouts >= 3) {
+        console.error(`[Daylight] daylight-helper: ${_helperConsecutiveTimeouts} consecutive timeouts with no late replies — killing daemon`);
         _helperProc?.kill();
         _helperProc = null;
         _helperConsecutiveTimeouts = 0;
@@ -1390,7 +1433,7 @@ function _osascriptFastHelper(script, timeout) {
         // one respawn wins (startHelper is now idempotent too) — no second, orphaned daemon.
         setTimeout(() => { if (!_shuttingDown && !_helperProc) startHelper(); }, 100);
       }
-      reject(new Error("safari-helper timeout"));
+      reject(new Error("daylight-helper timeout"));
     }, timeout);
 
     function cb(line) {
@@ -1409,16 +1452,16 @@ function _osascriptFastHelper(script, timeout) {
 
     if (!_helperProc || !_helperProc.stdin || !_helperProc.stdin.writable) {
       clearTimeout(timer);
-      reject(new Error("safari-helper not available"));
+      reject(new Error("daylight-helper not available"));
       return;
     }
     _helperQueue.push(cb);
     try {
-      _helperProc.stdin.write(_helperLine({ script }, cb));
+      _helperProc.stdin.write(_helperLine({ script: _armStale(script, timeout), timeoutMs: timeout }, cb));
     } catch (writeErr) {
       _dropHelperCb(cb);
       clearTimeout(timer);
-      reject(new Error("safari-helper write failed: " + writeErr.message));
+      reject(new Error("daylight-helper write failed: " + writeErr.message));
     }
   }));
 }
@@ -1430,7 +1473,7 @@ function _helperPreflight(timeout = 3000) {
   return _withHelperLock(() => new Promise((resolve, reject) => {
     if (!_helperProc) startHelper();
     if (!_helperProc || !_helperProc.stdin || !_helperProc.stdin.writable) {
-      reject(new Error("safari-helper not available"));
+      reject(new Error("daylight-helper not available"));
       return;
     }
     let resolved = false;
@@ -1492,8 +1535,32 @@ export async function assertScreenUnlocked(probe = isScreenLocked) {
 // Guarded at the root: a CGEvent hits the window's SELECTED tab, so every caller — not just
 // nativeClick — must have our tab selected first. _withTargetTabFronted is re-entrant, so the
 // public native* wrappers (which front the tab before measuring coordinates) cost nothing extra.
-function _helperNativeClick(x, y, doubleClick = false, windowId = 0, timeout = 5000) {
-  return _withTargetTabFronted(() => _helperNativeClickRaw(x, y, doubleClick, windowId, timeout));
+function _helperNativeClick(x, y, doubleClick = false, windowId = 0, timeout = 5000, expectWin = windowId) {
+  return _withTargetTabFronted(async () => {
+    await _assertPointOnOurWindow(x, y, expectWin);
+    return _helperNativeClickRaw(x, y, doubleClick, windowId, timeout);
+  });
+}
+
+// Daylight: a click at a screen point (the one left is the file dialog's in _nativeFileUpload; on macOS 26
+// it is an Accessibility press at a GLOBAL point, see axPressAtPoint in daylight-helper.swift) presses whatever
+// window is on top there, in any app: with Safari behind another window, or off-stage in Stage Manager, it
+// pressed that app. Refuse unless the topmost normal window (layer 0-19: the Dock's full-screen L20 shell and
+// the menu bar let clicks through) at (x, y) is the target Safari window, or any Safari window when the id is
+// unknown. safari_native_click no longer comes here: it presses the element itself (axDom).
+async function _assertPointOnOurWindow(x, y, winId) {
+  let top;
+  try {
+    const { stdout } = await execFileAsync("/usr/bin/osascript", ["-l", "JavaScript", "-e",
+      `ObjC.import("CoreGraphics");var a=ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly|$.kCGWindowListExcludeDesktopElements,$.kCGNullWindowID)))||[];var x=${Number(x)},y=${Number(y)},h="none|0";for(var i=0;i<a.length;i++){var w=a[i],b=w.kCGWindowBounds||{};if(w.kCGWindowLayer>=0&&w.kCGWindowLayer<20&&w.kCGWindowAlpha>0&&x>=b.X&&x<b.X+b.Width&&y>=b.Y&&y<b.Y+b.Height){h=w.kCGWindowOwnerName+"|"+w.kCGWindowNumber;break;}}h`],
+      { timeout: 3000 });
+    top = String(stdout).trim();
+  } catch (e) {
+    throw new Error("Native click refused: could not check which window is on top at the click point (" + ((e && e.message) || e) + ")", { cause: e });
+  }
+  const [owner, num] = top.split("|");
+  if (winId ? Number(num) === Number(winId) : owner === "Safari") return;
+  throw new Error(`Native click refused: at screen (${Math.round(x)},${Math.round(y)}) the window on top is ${owner === "none" ? "nothing" : owner + " #" + num}, not Safari window #${winId || "?"}, so the press would land there. Bring that Safari window to the front, or use safari_click.`);
 }
 
 async function _helperNativeClickRaw(x, y, doubleClick = false, windowId = 0, timeout = 5000) {
@@ -1501,7 +1568,7 @@ async function _helperNativeClickRaw(x, y, doubleClick = false, windowId = 0, ti
   return _withHelperLock(() => new Promise((resolve, reject) => {
     if (!_helperProc) startHelper();
     if (!_helperProc || !_helperProc.stdin || !_helperProc.stdin.writable) {
-      reject(new Error("safari-helper not available for native click"));
+      reject(new Error("daylight-helper not available for native click"));
       return;
     }
     let resolved = false;
@@ -1549,7 +1616,7 @@ async function _helperNativeHover(x, y, windowId = 0, dwellMs = 500, restoreMous
   return _withHelperLock(() => new Promise((resolve, reject) => {
     if (!_helperProc) startHelper();
     if (!_helperProc || !_helperProc.stdin || !_helperProc.stdin.writable) {
-      reject(new Error("safari-helper not available for native hover"));
+      reject(new Error("daylight-helper not available for native hover"));
       return;
     }
     let resolved = false;
@@ -1596,22 +1663,22 @@ function _helperNativeKeyboard(keyCode, flags = [], windowId = 0, timeout = 5000
     // A key event posted to Safari's process goes to Safari's FRONT window, whatever
     // window id it names. When that is someone else's window (the user browsing in
     // another Safari window), the keystroke would type into their page — refuse.
-    if (windowId) {
-      const front = Number(await osascriptFast(`tell application "Safari" to return (id of front window) as text`, { noFocusGuard: true }).catch(() => NaN));
-      if (Number.isFinite(front) && front !== Number(windowId)) {
-        throw new Error(`another Safari window (id ${front}) is in front, so the keystroke would land there instead of this session's window (id ${windowId}) — not sent. Use safari_press_key / safari_type_text, or retry later.`);
-      }
-    }
+    if (windowId) await _assertKeysReachWindow(windowId, "pressed");
     return _helperNativeKeyboardRaw(keyCode, flags, windowId, timeout);
   });
 }
 
 async function _helperNativeKeyboardRaw(keyCode, flags = [], windowId = 0, timeout = 5000) {
   await assertScreenUnlocked();
+  // Daylight: a key posted with no window goes to the frontmost app, whatever it is
+  if (!windowId) {
+    const front = await _helperGetFrontApp().catch(() => null);
+    if (front?.bundleId !== "com.apple.Safari") throw new Error(`Native key refused: the frontmost app is ${front?.result || "unknown"}, not Safari, so the key would go there`);
+  }
   return _withHelperLock(() => new Promise((resolve, reject) => {
     if (!_helperProc) startHelper();
     if (!_helperProc || !_helperProc.stdin || !_helperProc.stdin.writable) {
-      reject(new Error("safari-helper not available for native keyboard"));
+      reject(new Error("daylight-helper not available for native keyboard"));
       return;
     }
     let resolved = false;
@@ -1652,7 +1719,7 @@ async function _helperNativeKeyboardRaw(keyCode, flags = [], windowId = 0, timeo
 }
 
 // Acts on a web element through Safari's accessibility tree (see axDomAct in
-// safari-helper.swift): press → isTrusted mousedown/mouseup/click, value → isTrusted
+// daylight-helper.swift): press → isTrusted mousedown/mouseup/click, value → isTrusted
 // beforeinput/input. Never activates Safari, raises a window or moves the cursor.
 // The element must carry DOM id `domId` and sit in its window's selected tab.
 // A tab just selected in a background window reaches the accessibility tree a beat later
@@ -1673,7 +1740,7 @@ async function _helperAxDomOnce(domId, action, value, timeout) {
   return _withHelperLock(() => new Promise((resolve, reject) => {
     if (!_helperProc) startHelper();
     if (!_helperProc || !_helperProc.stdin || !_helperProc.stdin.writable) {
-      reject(new Error("safari-helper not available for accessibility input"));
+      reject(new Error("daylight-helper not available for accessibility input"));
       return;
     }
     let resolved = false;
@@ -1770,8 +1837,9 @@ async function _getSafariWindowGeometry() {
   // A locus-pinned native click measures the window the session's tab actually lives
   // in — not the first window matching the profile name, which with several profile
   // windows open produced coordinates for one window and a click in another.
-  if (_pinnedWindowOverride) {
-    const windowRef = _pinnedWindowOverride.winRef;
+  const pinned = _nativeSection.getStore()?.pinned;
+  if (pinned) {
+    const windowRef = pinned.winRef;
     const boundsResult = await osascriptFast(
       `tell application "Safari"\n  set b to bounds of ${windowRef}\n  set wid to id of ${windowRef}\n  return (item 1 of b as text) & "," & (item 2 of b as text) & "," & (item 3 of b as text) & "," & (item 4 of b as text) & "," & (wid as text)\nend tell`
     );
@@ -1792,11 +1860,11 @@ async function _getSafariWindowGeometry() {
   }
   await refreshTargetWindow();
   const windowRef = getTargetWindowRef();
-  // Get window bounds + window ID via the helper daemon. The daemon is TCC-granted
-  // under safari-helper's STABLE path, so this never falls back to osascript-under-claude
-  // — which re-prompts for Apple Events on every claude version bump (the binary lives in
-  // a version-numbered folder). The script returns a plain comma-joined string (not a list),
-  // which the daemon's stringValue handles fine. osascriptFast itself falls back to a fresh
+  // Get window bounds + window ID via the helper daemon, which runs the script without spawning an
+  // osascript for it. macOS checks Automation for the app your MCP client runs in either way, never for
+  // the helper (under launchd: node, and the helper too if this still fails; see safari_doctor).
+  // The script returns a plain comma-joined string (not a list), which the daemon's stringValue handles
+  // fine. osascriptFast itself falls back to a fresh
   // osascript subprocess only if the daemon is dead — a rare hiccup, not the steady state.
   const boundsResult = await osascriptFast(
     `tell application "Safari"\n  set b to bounds of ${windowRef}\n  set wid to id of ${windowRef}\n  return (item 1 of b as text) & "," & (item 2 of b as text) & "," & (item 3 of b as text) & "," & (item 4 of b as text) & "," & (wid as text)\nend tell`
@@ -1844,58 +1912,68 @@ const NATIVE_TAB_SETTLE_MS = 120; // let the selected tab paint before the event
 // against a fronted tab) and the low-level _helperNative* calls (so no caller can slip past
 // it). A multi-event op like replaceEditorContent — Cmd+A then Cmd+V — must not flip tabs
 // between keystrokes, so nested calls run inside the selection the outermost one took.
-let _tabFrontedDepth = 0;
+// Daylight: a section runs alone in the process, and what it pinned lives in its own async context. Both
+// were process-wide (a depth counter and _pinnedWindowOverride): in HTTP mode a second session's section saw
+// the first one's depth, skipped selecting its own tab and measured the first one's window, so its keys
+// landed in the other session's tab. Nested calls are known by the section's context, so they never wait
+// for the lock their own section holds.
+// ponytail: one process-wide lock, so the sessions' native steps (each bounded by its own timeouts) wait for
+// each other; per-window locks if that ever shows.
+const _nativeSection = new AsyncLocalStorage(); // { pinned }: the window and tab the section selected
+let _nativeTail = Promise.resolve();
+function _aloneNative(fn) {
+  const run = _nativeTail.then(() => _nativeSection.run({ pinned: null }, fn));
+  _nativeTail = run.catch(() => {});
+  return run;
+}
 
 async function _withTargetTabFronted(fn) {
-  if (_tabFrontedDepth > 0) return await fn(); // already inside a fronted section
-
-  // Only a tab this session can prove is its own gets the event. Without that proof the event
-  // would land in whatever tab is selected — the user's.
-  const { idx, win } = _st().hasOwnedTab ? await _resolveSessionTab() : { idx: _st().activeTabIndex, win: null };
-  if (!idx && _st().hasOwnedTab) {
-    throw new Error("Tab tracking lost — refusing to act in the selected tab (native input, screenshot): it is the user's. Call safari_new_tab to reopen.");
-  }
-  if (!idx) return await fn(); // no owned tab — nothing to front
-
-  // The window the marker was found in: one of the profile's windows, not always the first.
-  const winRef = win || getTargetWindowRef();
-  let prev;
-  try {
-    prev = Number(
-      await osascriptFast(`tell application "Safari" to tell ${winRef} to return (index of current tab) as text`)
-    );
-  } catch (_e) {
-    // Can't read the selection — switching blind risks stranding the user on our tab.
-    // Deliver the event as-is rather than leave the selection somewhere they didn't put it.
-    return await fn();
-  }
-
-  if (!Number.isFinite(prev)) return await fn();
-
-  // Already selected? Then no switch and no restore — but still mark the section, so nested
-  // _helperNative* calls skip re-checking the selection on every keystroke.
-  const mustSwitch = prev !== idx;
-  if (mustSwitch) {
-    await osascriptFast(`tell application "Safari" to tell ${winRef} to set current tab to tab ${idx}`);
-    await new Promise((r) => setTimeout(r, NATIVE_TAB_SETTLE_MS));
-  }
-
-  _tabFrontedDepth++;
-  // Geometry and the keyboard's front-window check measure that same window.
-  const prevOverride = _pinnedWindowOverride;
-  if (win) _pinnedWindowOverride = { winRef, winId: Number(/\d+/.exec(winRef)[0]), tabIndex: idx };
-  try {
-    return await fn();
-  } finally {
-    _pinnedWindowOverride = prevOverride;
-    _tabFrontedDepth--;
-    // Always hand the user's tab back — even if the event threw.
-    if (mustSwitch) {
-      try {
-        await osascriptFast(`tell application "Safari" to tell ${winRef} to set current tab to tab ${prev}`);
-      } catch (_e) { /* restore is best-effort; never mask the real result */ }
+  if (_nativeSection.getStore()) return await fn(); // already inside a fronted section
+  return _aloneNative(async () => {
+    // Only a tab this session can prove is its own gets the event. Without that proof the event
+    // would land in whatever tab is selected — the user's.
+    const { idx, win } = _st().hasOwnedTab ? await _resolveSessionTab() : { idx: _st().activeTabIndex, win: null };
+    if (!idx && _st().hasOwnedTab) {
+      throw new Error("Tab tracking lost — refusing to act in the selected tab (native input, screenshot): it is the user's. Call safari_new_tab to reopen.");
     }
-  }
+    if (!idx) return await fn(); // no owned tab — nothing to front
+
+    // The window the marker was found in: one of the profile's windows, not always the first.
+    const winRef = win || getTargetWindowRef();
+    let prev;
+    try {
+      prev = Number(
+        await osascriptFast(`tell application "Safari" to tell ${winRef} to return (index of current tab) as text`)
+      );
+    } catch (_e) {
+      // Can't read the selection — switching blind risks stranding the user on our tab.
+      // Deliver the event as-is rather than leave the selection somewhere they didn't put it.
+      return await fn();
+    }
+
+    if (!Number.isFinite(prev)) return await fn();
+
+    // Already selected? Then no switch and no restore — but still inside the section, so nested
+    // _helperNative* calls skip re-checking the selection on every keystroke.
+    const mustSwitch = prev !== idx;
+    if (mustSwitch) {
+      await osascriptFast(`tell application "Safari" to tell ${winRef} to set current tab to tab ${idx}`);
+      await new Promise((r) => setTimeout(r, NATIVE_TAB_SETTLE_MS));
+    }
+
+    // Geometry and the keyboard's front-window check measure that same window.
+    if (win) _nativeSection.getStore().pinned = { winRef, winId: Number(/\d+/.exec(winRef)[0]), tabIndex: idx };
+    try {
+      return await fn();
+    } finally {
+      // Always hand the user's tab back — even if the event threw.
+      if (mustSwitch) {
+        try {
+          await osascriptFast(`tell application "Safari" to tell ${winRef} to set current tab to tab ${prev}`);
+        } catch (_e) { /* restore is best-effort; never mask the real result */ }
+      }
+    }
+  });
 }
 
 // Atomic tab-identity guard, as a JS prefix. Belongs here and not at a call site: it is the
@@ -1945,7 +2023,7 @@ function _foreignTabError(where, cause) {
 async function runJS(js, { tabIndex, win, timeout = 15000, elsewhere = null } = {}) {
   await refreshTargetWindow();
   const escaped = js
-    .replace(/^\s*\/\/[^\n]*$/gm, '')  // Strip // comment-only lines before flattening
+    .replace(/(^|\n)[ \t]*\/\/[^\n]*/g, '$1')  // Strip // comment-only lines before flattening (only \n starts a line: see _doJSLiteral)
     .replace(/\\/g, "\\\\")
     .replace(/"/g, '\\"')
     .replace(/\n/g, " ")
@@ -1987,7 +2065,7 @@ async function runJS(js, { tabIndex, win, timeout = 15000, elsewhere = null } = 
   // `idx` resolved — a drift to the user's tab (shared profile window) throws instead of
   // running on their page. Skipped when the caller passed an explicit tabIndex.
   const _guard = _tabIdentityGuard(tabIndex);
-  const script = `tell application "Safari" to do JavaScript "${_guard}${escaped}" in ${target}`;
+  const script = `tell application "Safari" to do JavaScript "${_staleGuardJS()}${_guard}${escaped}" in ${target}`;
   try {
     if (script.length < 50000) {
       return await osascriptFast(script, { timeout });
@@ -1998,13 +2076,14 @@ async function runJS(js, { tabIndex, win, timeout = 15000, elsewhere = null } = 
     // the shared profile window). Re-resolve via a full marker scan and retry once on the
     // correct tab; if unresolved, fail closed rather than touch the user's tab.
     const _gmsg = err.message || '';
+    if (_gmsg.includes('MCP_STALE')) throw new Error('Timed out: the page ran the script too late (an open alert/confirm dialog or a busy page held it), so it did nothing.', { cause: err });
     if (_gmsg.includes('MCP_FOREIGN_TAB')) throw _foreignTabError('runJS', err);
     if (_guard && _gmsg.includes('MCP_WRONG_TAB')) {
-      console.error('[Safari MCP] Atomic guard tripped — re-resolving marked tab via full scan');
+      console.error('[Daylight] Atomic guard tripped — re-resolving marked tab via full scan');
       _st().lastResolveTime = 0; _st().activeTabIndex = null;
       const { idx: _reIdx, win: _reWin } = (_st().activeTabURL || _st().activeTabMarker) ? await _resolveSessionTab() : { idx: null, win: null };
       if (_reIdx) {
-        const _gs = `tell application "Safari" to do JavaScript "${_guard}${escaped}" in tab ${_reIdx} of ${_reWin || getTargetWindowRef()}`;
+        const _gs = `tell application "Safari" to do JavaScript "${_staleGuardJS()}${_guard}${escaped}" in tab ${_reIdx} of ${_reWin || getTargetWindowRef()}`;
         if (_gs.length < 50000) return await osascriptFast(_gs, { timeout });
         return await osascript(_gs, { timeout });
       }
@@ -2015,19 +2094,19 @@ async function runJS(js, { tabIndex, win, timeout = 15000, elsewhere = null } = 
     // so a plain "Can't" includes() check silently missed every ghost error.
     const msg = err.message || '';
     if (idx && (/[Cc]an.t get tab/.test(msg) || msg.includes("-1728"))) {
-      console.error(`[Safari MCP] Tab ghost detected (tab ${idx}), re-resolving...`);
+      console.error(`[Daylight] Tab ghost detected (tab ${idx}), re-resolving...`);
       _st().lastResolveTime = 0; // Force re-resolve
       _st().lastTabCount = null;  // Invalidate tab count cache
       _st().activeTabIndex = null;
       if (_st().activeTabURL || _st().activeTabMarker) {
         const { idx: newIdx, win: newWin } = await _resolveSessionTab();
         if (newIdx && newIdx !== idx) {
-          console.error(`[Safari MCP] Tab ghost resolved: ${idx} → ${newIdx}`);
+          console.error(`[Daylight] Tab ghost resolved: ${idx} → ${newIdx}`);
           const newTarget = `tab ${newIdx} of ${newWin || getTargetWindowRef()}`;
           // Keep the guard on the retry. `newIdx` came from a re-resolve triggered by the
           // index being wrong; dropping the check here made the least trustworthy path the
           // only unchecked one (#64).
-          const retryScript = `tell application "Safari" to do JavaScript "${_guard}${escaped}" in ${newTarget}`;
+          const retryScript = `tell application "Safari" to do JavaScript "${_staleGuardJS()}${_guard}${escaped}" in ${newTarget}`;
           if (retryScript.length < 50000) return osascriptFast(retryScript, { timeout });
           return osascript(retryScript, { timeout });
         }
@@ -2044,8 +2123,8 @@ async function runJS(js, { tabIndex, win, timeout = 15000, elsewhere = null } = 
         );
       }
       // No owned tab in this session — front-document fallback is intentional.
-      const fallbackScript = `tell application "Safari" to do JavaScript "${escaped}" in current tab of ${getTargetWindowRef()}`;
-      console.error(`[Safari MCP] Falling back to current tab`);
+      const fallbackScript = `tell application "Safari" to do JavaScript "${_staleGuardJS()}${escaped}" in current tab of ${getTargetWindowRef()}`;
+      console.error(`[Daylight] Falling back to current tab`);
       if (fallbackScript.length < 50000) return osascriptFast(fallbackScript, { timeout });
       return osascript(fallbackScript, { timeout });
     }
@@ -2081,7 +2160,7 @@ async function runJSLarge(js, { tabIndex, timeout = 30000, elsewhere = null } = 
     : getFallbackTarget();
   // Write AppleScript to temp file — the JS is embedded inside the AppleScript
   const escaped = js
-    .replace(/^\s*\/\/[^\n]*$/gm, '')  // Strip // comment-only lines before flattening
+    .replace(/(^|\n)[ \t]*\/\/[^\n]*/g, '$1')  // Strip // comment-only lines before flattening (only \n starts a line: see _doJSLiteral)
     .replace(/\\/g, "\\\\")
     .replace(/"/g, '\\"')
     .replace(/\n/g, " ")
@@ -2090,9 +2169,9 @@ async function runJSLarge(js, { tabIndex, timeout = 30000, elsewhere = null } = 
   // Same execution-time identity check runJS gets. These are the upload / paste-image ops —
   // the largest blast radius in the toolset — and they were the one targeted path with no
   // guard at all (#64).
-  const appleScript = `tell application "Safari" to do JavaScript "${_tabIdentityGuard(tabIndex)}${escaped}" in ${target}`;
+  const appleScript = `tell application "Safari" to do JavaScript "${_staleGuardJS()}${_tabIdentityGuard(tabIndex)}${escaped}" in ${target}`;
   const tmpFile = join(tmpdir(), `safari-mcp-${Date.now()}.scpt`);
-  await writeFile(tmpFile, appleScript, "utf8");
+  await writeFile(tmpFile, _armStale(appleScript, timeout), "utf8");
   // Save frontmost app via daemon before subprocess execution
   // Skip if outer caller already handles focus
   const shouldGuard = !_focusGuardActive;
@@ -2226,7 +2305,7 @@ export async function navigate(url) {
     // preNavUrl — and retry once through the daemon-independent osascript path.
     let landedUrl = _probeUrl(result);
     if (preNavUrl && preNavUrl !== targetUrl && (!landedUrl || landedUrl === preNavUrl || landedUrl === 'about:blank')) {
-      console.error('[Safari MCP] navigate: fast set-URL did not take effect — retrying via osascript subprocess');
+      console.error('[Daylight] navigate: fast set-URL did not take effect — retrying via osascript subprocess');
       // The page never left, so it still carries the marker, which alone may prove where it is.
       await _inTab(tab, "''", { markerOnly: true, then: setURL(safeUrl), timeout: 12000, subprocess: true });
       for (let rpoll = 0; rpoll < 80; rpoll++) {
@@ -2339,7 +2418,7 @@ function _injectHelpersAfterLoad(idx, win) {
     .then(() => (idx && win
       ? osascriptFast(`tell application "Safari" to do JavaScript "${_tabIdentityGuard()}${_HELPERS_ESCAPED}" in tab ${idx} of ${win}`, { timeout: 15000 })
       : _injectHelpersfast()))
-    .catch((err) => console.error(`[Safari MCP] background helper injection skipped: ${err.message}`));
+    .catch((err) => console.error(`[Daylight] background helper injection skipped: ${err.message}`));
 }
 
 // Poll document.readyState from the Node side and return {title,url[,text]} once the
@@ -2419,7 +2498,7 @@ export async function readPage({ selector, maxLength = 50000 } = {}) {
     return runJS(
       `(function(){
         ${PAGE_FIELD_JS}
-        var el = document.querySelector('${sel}');
+        var el = (window.mcpQueryVisible?window.mcpQueryVisible('${sel}'):document.querySelector('${sel}'));
         if (!el) return 'Element not found: ${sel}';
         if (el.value !== undefined && el.value !== '') return __mcpValue(el, el.value).substring(0,${Number(maxLength)});
         return (el.innerText || el.textContent || '').substring(0,${Number(maxLength)});
@@ -2481,7 +2560,7 @@ const INJECT_MCP_HELPERS = readFileSync(join(__dirname, 'mcp-helpers.js'), 'utf8
 
 // Precomputed escaped helper string — avoids re-escaping ~4KB on every injection call
 const _HELPERS_ESCAPED = INJECT_MCP_HELPERS
-  .replace(/^\s*\/\/[^\n]*$/gm, '')
+  .replace(/(^|\n)[ \t]*\/\/[^\n]*/g, '$1')
   .replace(/\\/g, "\\\\")
   .replace(/"/g, '\\"')
   .replace(/\n/g, " ")
@@ -2519,12 +2598,13 @@ async function _injectHelpersfast() {
 // Cache: skip ensureHelpers check if we already injected on this URL recently
 let _helpersInjectedForUrl = null;
 let _helpersInjectedAt = 0;
-const HELPERS_CACHE_MS = 10000; // Re-verify every 10s max
 
-async function ensureHelpers() {
-  // Skip check if we recently verified helpers on the same URL
+// Daylight: exported so the visible cursor can find the same element the click will use
+export async function ensureHelpers() {
+  // Daylight: the "same URL within 10 s" shortcut was unsound. The recorded URL does not change when
+  // the page navigates on its own (link click, form submit), so the next click / fill ran without its
+  // helpers: it did nothing and returned an empty result. Always ask the page (one fast call).
   const now = Date.now();
-  if (_st().activeTabURL && _helpersInjectedForUrl === _st().activeTabURL && (now - _helpersInjectedAt) < HELPERS_CACHE_MS) return;
 
   // Check if helpers are actually present (not just version flag)
   const check = await runJS("(typeof mcpClickWithReact==='function'&&typeof mcpFindText==='function'&&typeof mcpReactSelectSet==='function')?'ok':'missing'").catch(() => 'missing');
@@ -2582,8 +2662,8 @@ export async function click({ selector, text, x, y, ref }) {
     `var target=mcpResolveTarget(el)||el;var before=${FP};` +
     `var reactFired=false;try{reactFired=mcpReactClick(target);}catch(e){}` +
     `var anchor=target&&target.closest?target.closest('a[href]'):null;` +
-    `if(!reactFired||anchor)mcpClick(target);` +
-    `return JSON.stringify({tag:target.tagName,text:((target.innerText||target.textContent)||'').trim().substring(0,50),reactFired:!!reactFired,changed:before!==(${FP}),fp:before});})()`;
+    `window.__mcpLastClick=null;var sent=(!reactFired||anchor)?mcpClick(target):true;var lc=(sent!==false&&window.__mcpLastClick)||{};` +
+    `return JSON.stringify({tag:target.tagName,text:((target.innerText||target.textContent)||'').trim().substring(0,50),reactFired:!!reactFired,sent:sent!==false,changed:before!==(${FP}),nav:!!lc.nav,invalid:lc.invalid||'',fp:before});})()`;
 
   let result;
   if (ref) {
@@ -2593,7 +2673,11 @@ export async function click({ selector, text, x, y, ref }) {
     result = await clickWithRetry(coreJS(`mcpQuerySelectorDeep('${sel}')`, `Element not found: ${selector}`));
   } else if (text) {
     const safeText = escJsSingleQuote(text);
-    result = await clickWithRetry(coreJS(`mcpFindText('${safeText}',true)||mcpFindText('${safeText}',false)`, `Element not found with text: ${text}`));
+    // Daylight: the agent cursor already found (and centred) the element for this text. Taking it keeps
+    // the click on what the arrow shows: ranking again after that scroll could pick another same-text element
+    // that had just come on screen (row 3's Delete for row 7's).
+    const cueFirst = `(function(){var c=window.__mcpCueFound;window.__mcpCueFound=null;if(c&&c.text==='${safeText}'&&c.el&&c.el.isConnected&&Date.now()-c.t<10000&&String(c.el.innerText||c.el.value||c.el.getAttribute('aria-label')||'').toLowerCase().indexOf('${safeText}'.toLowerCase())>=0)return c.el;return null;})()`;
+    result = await clickWithRetry(coreJS(`${cueFirst}||mcpFindText('${safeText}',true)||mcpFindText('${safeText}',false)`, `Element not found with text: ${text}`));
   } else if (x !== undefined && y !== undefined) {
     result = await clickWithRetry(coreJS(`mcpElementFromPoint(${Number(x)},${Number(y)})`, `No element at (${Number(x)},${Number(y)})`));
   } else {
@@ -2611,25 +2695,25 @@ export async function click({ selector, text, x, y, ref }) {
   if (info.err) return info.err;
   const label = info.tag + (info.text ? ` "${info.text}"` : '');
 
-  // A React handler fired, or the page observably changed → the click landed.
-  if (info.reactFired || info.changed) return 'Clicked: ' + label;
+  // Daylight: mcpClick refuses a hidden, disabled or zero-size element and sends nothing; that used to
+  // end in the native fallback below (a press on whatever sat at its spot) and a "Clicked".
+  if (!info.reactFired && !info.sent) return '⚠️ Not clicked: ' + label + ' is hidden, disabled or has no size, so no click was sent. Take a fresh safari_snapshot and pick a visible element.';
+  if (info.invalid) return '⚠️ Not submitted: the form has an invalid field (' + info.invalid + ').';
+  // A React handler fired, the page observably changed, or it was a link / submit button, which
+  // mcpClick follows or submits by itself (the next page may still be loading) → the click landed.
+  if (info.reactFired || info.changed || info.nav) return 'Clicked: ' + label;
 
-  // No React handler and no synchronous effect. Give an async handler a brief moment,
-  // then re-check before deciding the click was truly ignored.
-  await new Promise(r => setTimeout(r, 320));
-  const afterFp = await runJS(FP).catch(() => null);
-  if (afterFp != null && afterFp !== info.fp) return 'Clicked: ' + label;
-
-  // Synthetic events were ignored — the handler gates on event.isTrusted (Clutch, G2,
-  // Cloudflare-class sites). Escalate to a real OS-level CGEvent click (isTrusted:true).
-  // If a handler genuinely has no observable effect (pure analytics, slow >320ms async),
-  // this re-fires it once via the native click — an accepted, low-cost trade-off.
-  try {
-    await nativeClick({ selector, text, x, y, ref });
-    return 'Clicked (native fallback — synthetic click had no effect): ' + label;
-  } catch (e) {
-    return 'Clicked: ' + label + ' — ⚠️ synthetic click produced no detectable effect and the native fallback is unavailable (' + ((e && e.message) || e) + '). Retry with safari_native_click.';
+  // Daylight: give an async handler up to ~0.9 s, then REPORT instead of escalating on its own to a
+  // native click. On macOS 26 that is an Accessibility press at a global screen point: it pressed whatever
+  // window was on top there (another app when Safari was covered or off-stage), and a slow handler that had
+  // already run got fired a second time (double save / double send). The caller checks the page and decides.
+  // A failed re-check means the page went away mid-load, i.e. the click did something.
+  for (let i = 0; i < 3; i++) {
+    await new Promise(r => setTimeout(r, 300));
+    const afterFp = await runJS(FP).catch(() => null);
+    if (afterFp == null || afterFp !== info.fp) return 'Clicked: ' + label;
   }
+  return 'Clicked: ' + label + ' — ⚠️ no detectable effect within 1 s (a slow handler, or one that ignores synthetic clicks). Check the page (safari_snapshot) before retrying; use safari_native_click only with that Safari window in front.';
 }
 
 export async function doubleClick({ selector, x, y, ref }) {
@@ -2637,7 +2721,7 @@ export async function doubleClick({ selector, x, y, ref }) {
   if (selector) {
     const sel = escJsSingleQuote(selector);
     return runJS(
-      `(function(){var el=document.querySelector('${sel}');if(!el)return 'Element not found: ${sel}';el.scrollIntoView({block:'center'});el.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true}));return 'Double-clicked: '+el.tagName;})()`
+      `(function(){var el=(window.mcpQueryVisible?window.mcpQueryVisible('${sel}'):document.querySelector('${sel}'));if(!el)return 'Element not found: ${sel}';el.scrollIntoView({block:'center'});el.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true}));return 'Double-clicked: '+el.tagName;})()`
     );
   }
   if (x !== undefined && y !== undefined) {
@@ -2652,7 +2736,7 @@ export async function rightClick({ selector, x, y }) {
   if (selector) {
     const sel = escJsSingleQuote(selector);
     return runJS(
-      `(function(){var el=document.querySelector('${sel}');if(!el)return 'Element not found: ${sel}';el.scrollIntoView({block:'center'});el.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2}));return 'Right-clicked: '+el.tagName;})()`
+      `(function(){var el=(window.mcpQueryVisible?window.mcpQueryVisible('${sel}'):document.querySelector('${sel}'));if(!el)return 'Element not found: ${sel}';el.scrollIntoView({block:'center'});el.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2}));return 'Right-clicked: '+el.tagName;})()`
     );
   }
   if (x !== undefined && y !== undefined) {
@@ -2775,41 +2859,43 @@ function _locusWindows(locate) {
 // Like _withTargetTabFronted, but for an explicit window+tab. Selects the session's tab
 // in ITS OWN window (not whichever window matched the profile name first), runs fn, and
 // restores the previous selection.
+// Daylight: a section of its own, as _withTargetTabFronted's (one at a time in the process).
 async function _withPinnedTabFronted(pinned, fn) {
-  const { winRef, tabIndex } = pinned;
-  let prev = null;
-  try {
-    prev = Number(await osascriptFast(`tell application "Safari" to tell ${winRef} to return (index of current tab) as text`));
-  } catch (_e) { /* window may refuse — run anyway; the click itself will fail loudly */ }
-  const mustSwitch = Number.isFinite(prev) && prev !== tabIndex;
-  if (mustSwitch) {
-    await osascriptFast(`tell application "Safari" to tell ${winRef} to set current tab to tab ${tabIndex}`);
-    await new Promise((r) => setTimeout(r, NATIVE_TAB_SETTLE_MS));
-  }
-  // No window raise and no Safari activation: the accessibility press reaches the selected
-  // tab of a background window. (The CGEvent click needed both, which stole the user's
-  // focus on every pinned click.) _getSafariWindowGeometry still resolves the pinned
-  // window for the callers that measure geometry (hover, keyboard).
-  const prevOverride = _pinnedWindowOverride;
-  _pinnedWindowOverride = pinned;
-  try {
-    return await fn();
-  } finally {
-    _pinnedWindowOverride = prevOverride;
+  if (_nativeSection.getStore()) return await fn(); // already inside a fronted section
+  return _aloneNative(async () => {
+    const { winRef, tabIndex } = pinned;
+    let prev = null;
+    try {
+      prev = Number(await osascriptFast(`tell application "Safari" to tell ${winRef} to return (index of current tab) as text`));
+    } catch (_e) { /* window may refuse — run anyway; the click itself will fail loudly */ }
+    const mustSwitch = Number.isFinite(prev) && prev !== tabIndex;
     if (mustSwitch) {
-      try { await osascriptFast(`tell application "Safari" to tell ${winRef} to set current tab to tab ${prev}`); }
-      catch (_e) { /* restore is best-effort */ }
+      await osascriptFast(`tell application "Safari" to tell ${winRef} to set current tab to tab ${tabIndex}`);
+      await new Promise((r) => setTimeout(r, NATIVE_TAB_SETTLE_MS));
     }
-  }
+    // No window raise and no Safari activation: the accessibility press reaches the selected
+    // tab of a background window. (The CGEvent click needed both, which stole the user's
+    // focus on every pinned click.) _getSafariWindowGeometry still resolves the pinned
+    // window for the callers that measure geometry (hover, keyboard).
+    _nativeSection.getStore().pinned = pinned;
+    try {
+      return await fn();
+    } finally {
+      if (mustSwitch) {
+        try { await osascriptFast(`tell application "Safari" to tell ${winRef} to set current tab to tab ${prev}`); }
+        catch (_e) { /* restore is best-effort */ }
+      }
+    }
+  });
 }
-let _pinnedWindowOverride = null;
 
 async function _nativeClickImpl({ selector, text, x, y, ref, doubleClick = false }) {
   let findExpr, what;
   if (ref) {
     findExpr = `mcpFindRef('${escJsSingleQuote(ref)}')`; what = `ref=${ref}`;
   } else if (selector) {
-    findExpr = `document.querySelector('${escJsSingleQuote(selector)}')`; what = selector;
+    const sel = escJsSingleQuote(selector);
+    findExpr = `(window.mcpQueryVisible?window.mcpQueryVisible('${sel}'):document.querySelector('${sel}'))`; what = selector;
   } else if (text) {
     const t = escJsSingleQuote(text);
     findExpr = `(mcpFindText('${t}', true) || mcpFindText('${t}', false))`; what = `text "${text}"`;
@@ -2875,7 +2961,7 @@ async function _nativeHoverImpl({ selector, text, x, y, ref, dwellMs = 500, rest
     } else if (selector) {
       const sel = escJsSingleQuote(selector);
       jsExpr = `(function(){
-        var el = document.querySelector('${sel}');
+        var el = (window.mcpQueryVisible?window.mcpQueryVisible('${sel}'):document.querySelector('${sel}'));
         if (!el) return JSON.stringify({error: 'Element not found: ${sel}'});
         el.scrollIntoView({block:'center', behavior:'instant'});
         var rect = el.getBoundingClientRect();
@@ -2935,14 +3021,18 @@ export async function fill({ selector, value, ref }) {
   if (!selector) throw new Error("fill requires selector or ref");
   const sel = escJsSingleQuote(selector);
   // Proper escaping order: backslashes first, then quotes
-  const val = value.replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\n/g, "\\n").replace(/\r/g, "");
+  const esc = (s) => s.replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\n/g, "\\n").replace(/\r/g, "");
+  const val = esc(value);
+  // Daylight: the check snippet is cut from the RAW value, then escaped. Cutting the escaped value could
+  // end it in a lone backslash ("Sam\'s" → "Sam\"): a syntax error that killed the whole fill script.
+  const valSnip = esc(value.substring(0, 20));
   // Same value encoded for the Lexical JSON literal (Strategy 2): JSON-escape first
   // (quotes/newlines/backslashes), then escape for the surrounding single-quoted JS
   // string. `val` alone broke the JSON on any double-quote, and parseEditorState's
   // silent catch made the whole strategy vanish without a trace.
   const lexVal = JSON.stringify(String(value)).slice(1, -1).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
   const result = await runJS(
-    `(function(){${PAGE_FIELD_JS}try{var el=document.querySelector('${sel}');if(!el){var q=function(r){var a=r.querySelectorAll('*');for(var i=0;i<a.length;i++){if(a[i].shadowRoot){el=a[i].shadowRoot.querySelector('${sel}');if(el)return el;el=q(a[i].shadowRoot);if(el)return el;}}return null;};el=q(document);}if(!el)return 'Element not found: ${sel}';el.focus();if(el.isContentEditable||el.getAttribute('contenteditable')==='true'){` +
+    `(function(){${PAGE_FIELD_JS}try{var el=(window.mcpQueryVisible?window.mcpQueryVisible('${sel}'):document.querySelector('${sel}'));if(!el){var q=function(r){var a=r.querySelectorAll('*');for(var i=0;i<a.length;i++){if(a[i].shadowRoot){el=a[i].shadowRoot.querySelector('${sel}');if(el)return el;el=q(a[i].shadowRoot);if(el)return el;}}return null;};el=q(document);}if(!el)return 'Element not found: ${sel}';el.focus();if(el.isContentEditable||el.getAttribute('contenteditable')==='true'){` +
     // Quill editor detection (LinkedIn share composer in 2026 — they migrated from
     // ProseMirror, Slack message editor, many enterprise apps). The Quill instance is
     // attached to `.ql-container.__quill` (v2) or accessible via React Fiber's
@@ -2968,8 +3058,8 @@ export async function fill({ selector, value, ref }) {
           `if(qlActual.indexOf(qlText.substring(0, Math.min(20, qlText.length)))>=0){return 'Filled CE (Quill setContents)';}` +
         `}catch(_qE){}` +
       `}` +
-      // Quill instance not found via direct or Fiber — route to native paste fallback.
-      // Quill respects real isTrusted clipboard events, so CGEvent Cmd+V works.
+      // Quill instance not found via direct or Fiber — route to the native input fallback.
+      // Quill respects real isTrusted input, so native typing (key events) works.
       `return '__NATIVE_PASTE_DIALOG__';` +
     `}` +
     // Lexical editor detection (LinkedIn share composer, modern Meta/Shopify apps).
@@ -2994,7 +3084,7 @@ export async function fill({ selector, value, ref }) {
         `if(lex)break;lexF=lexF.return;}}}` +
     `if(lex){if(!lexEl){lexEl=lex._rootElement||el;}` +
       // Strategy 1: beforeinput with insertFromPaste + DataTransfer
-      `try{lexEl.focus();var lexSel=window.getSelection();if(lexSel){var lexRng=document.createRange();lexRng.selectNodeContents(lexEl);lexSel.removeAllRanges();lexSel.addRange(lexRng);}var lexDt=new DataTransfer();lexDt.setData('text/plain','${val}');var lexBi=new InputEvent('beforeinput',{inputType:'insertFromPaste',dataTransfer:lexDt,bubbles:true,cancelable:true});var lexCancelled=!lexEl.dispatchEvent(lexBi);if(lexCancelled||lexEl.textContent.indexOf('${val.substring(0, 20)}')>=0){return 'Filled CE (Lexical beforeinput paste)';}}catch(lexE1){}` +
+      `try{lexEl.focus();var lexSel=window.getSelection();if(lexSel){var lexRng=document.createRange();lexRng.selectNodeContents(lexEl);lexSel.removeAllRanges();lexSel.addRange(lexRng);}var lexDt=new DataTransfer();lexDt.setData('text/plain','${val}');var lexBi=new InputEvent('beforeinput',{inputType:'insertFromPaste',dataTransfer:lexDt,bubbles:true,cancelable:true});var lexCancelled=!lexEl.dispatchEvent(lexBi);if(lexCancelled||lexEl.textContent.indexOf('${valSnip}')>=0){return 'Filled CE (Lexical beforeinput paste)';}}catch(lexE1){}` +
       // Strategy 2: parseEditorState + setEditorState (direct state replacement)
       `try{var lexJson='{"root":{"children":[{"children":[{"detail":0,"format":0,"mode":"normal","style":"","text":"${lexVal}","type":"text","version":1}],"direction":"ltr","format":"","indent":0,"textFormat":0,"type":"paragraph","version":1}],"direction":"ltr","format":"","indent":0,"type":"root","version":1}}';var lexNs=lex.parseEditorState(lexJson);lex.setEditorState(lexNs);if(typeof lex.focus==='function')lex.focus();return 'Filled CE (Lexical setEditorState)';}catch(lexE2){}` +
     `}` +
@@ -3007,10 +3097,10 @@ export async function fill({ selector, value, ref }) {
       // tr but rolls it back on the next tick (its readOnly plugin reasserts state).
       // If the doc text doesn't contain our value within 50ms, route to native paste.
       `var pmCheck=(v.state.doc.textContent||'')+' '+(pm.textContent||'');` +
-      `if(pmCheck.indexOf('${val.substring(0, Math.min(20, val.length))}')>=0){return 'Filled CE (ProseMirror)';}` +
+      `if(pmCheck.indexOf('${valSnip}')>=0){return 'Filled CE (ProseMirror)';}` +
       `}catch(_pmE){}}}catch(e){}}` +
     // ProseMirror detected but no view — in a dialog (LinkedIn share composer), go to
-    // native paste (real CGEvent Cmd+V) so ProseMirror's isTrusted-gated paste handler
+    // native typing (real key events) so ProseMirror's isTrusted-gated input handling
     // accepts the insertion and the dialog doesn't dismiss. Outside a dialog fall back
     // to char-by-char beforeinput (works on Discord-style PM without dismissal risk).
     `if(pm&&!v){var inDlg=!!el.closest('[role="dialog"]');if(inDlg){return '__NATIVE_PASTE_DIALOG__';}return '__PM_CHARBYCHAR__';}` +
@@ -3032,8 +3122,8 @@ export async function fill({ selector, value, ref }) {
     // when it has URL-prefilled content from /intent/post?text=, Quill in some configs)
     // append paste content to selection instead of replacing — explicit delete avoids
     // the duplication seen when the textarea was pre-populated by URL parameters.
-    `try{el.focus();var sel2=window.getSelection();if(sel2.rangeCount){var rng=document.createRange();rng.selectNodeContents(el);sel2.removeAllRanges();sel2.addRange(rng);document.execCommand('delete',false,null);}var dt=new DataTransfer();dt.setData('text/plain','${val}');var pe=new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:dt});var handled=!el.dispatchEvent(pe);if(handled||el.textContent.indexOf('${val.substring(0, 20)}')>=0){return 'Filled CE (synthetic paste)';}}catch(ep){}` +
-    // Synthetic paste did not verify — in a dialog, route to native paste (CGEvent Cmd+V)
+    `try{el.focus();var sel2=window.getSelection();if(sel2.rangeCount){var rng=document.createRange();rng.selectNodeContents(el);sel2.removeAllRanges();sel2.addRange(rng);document.execCommand('delete',false,null);}var dt=new DataTransfer();dt.setData('text/plain','${val}');var pe=new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:dt});var handled=!el.dispatchEvent(pe);if(handled||el.textContent.indexOf('${valSnip}')>=0){return 'Filled CE (synthetic paste)';}}catch(ep){}` +
+    // Synthetic paste did not verify — in a dialog, route to native typing (key events)
     // to produce real isTrusted:true events. Avoids LinkedIn-style dialog dismissal too.
     `if(!!el.closest('[role="dialog"]')){return '__NATIVE_PASTE_DIALOG__';}` +
     // Default contenteditable: selectAll+delete+insert. No blur — blur dismisses dialogs
@@ -3048,7 +3138,9 @@ export async function fill({ selector, value, ref }) {
     //     and many MUI/Radix dialogs. React only needs 'input' to see the change anyway.
     //   • Post-fill verification — if el.value !== expected after dispatch, signal the wrapper
     //     to try native CGEvent paste fallback (real isTrusted events).
-    `var inDlg=!!(el.closest&&el.closest('[role="dialog"]'));` +
+    // Daylight: no blur for a combobox / autocomplete either. MUI Autocomplete (clearOnBlur), react-select
+    // and most search pickers wipe what was typed when the field loses focus, so the suggestions never came.
+    `var inDlg=!!(el.closest&&el.closest('[role="dialog"]'))||el.getAttribute('role')==='combobox'||el.hasAttribute('aria-autocomplete');` +
     `var t=el._valueTracker;if(t)t.setValue('');` +
     `var proto=el.tagName==='TEXTAREA'?window.HTMLTextAreaElement.prototype:window.HTMLInputElement.prototype;` +
     `var s=Object.getOwnPropertyDescriptor(proto,'value');` +
@@ -3086,7 +3178,7 @@ export async function fill({ selector, value, ref }) {
 
     const fillResult = await runJS(
       `(function(){` +
-      `var el=document.querySelector('${escJsSingleQuote(selector)}');` +
+      `var el=(window.mcpQueryVisible?window.mcpQueryVisible('${escJsSingleQuote(selector)}'):document.querySelector('${escJsSingleQuote(selector)}'));` +
       `if(!el)return 'Element not found';` +
       `el.focus();el.click();` +
       `var t=document.activeElement||el;` +
@@ -3135,7 +3227,7 @@ export async function fill({ selector, value, ref }) {
 
     const fillResult = await runJS(
       `(function(){` +
-      `var el=document.querySelector('${escJsSingleQuote(selector)}');` +
+      `var el=(window.mcpQueryVisible?window.mcpQueryVisible('${escJsSingleQuote(selector)}'):document.querySelector('${escJsSingleQuote(selector)}'));` +
       `if(!el)return 'Element not found';` +
       `el.focus();el.click();` +
       `var sel=window.getSelection();if(sel.rangeCount){var r=document.createRange();r.selectNodeContents(el);r.collapse(false);sel.removeAllRanges();sel.addRange(r);}` +
@@ -3148,43 +3240,52 @@ export async function fill({ selector, value, ref }) {
 
   // Standard input/textarea path returned with el.value mismatched against expected —
   // typically Next.js RSC (Featured.com) or HubSpot Formik silently ignored the property
-  // descriptor setter. Fall back to native CGEvent Cmd+V paste — real keyboard events
-  // route through the framework's normal input pipeline.
+  // descriptor setter. Fall back to native typing (Daylight: key events that carry the text) —
+  // real keyboard events route through the framework's normal input pipeline.
   if (typeof result === 'string' && result.startsWith('__FILL_VALUE_MISMATCH__')) {
     const sel = escJsSingleQuote(selector);
     await runJS(
-      `(function(){var el=document.querySelector('${sel}');if(!el)return 'not-found';` +
+      `(function(){var el=(window.mcpQueryVisible?window.mcpQueryVisible('${sel}'):document.querySelector('${sel}'));if(!el)return 'not-found';` +
       `el.focus();if('select' in el){el.select();}else if(el.setSelectionRange){el.setSelectionRange(0,(el.value||'').length);}` +
       `return 'focused';})()`
     );
     await new Promise(r => setTimeout(r, 30));
     try {
-      await _nativeTypeViaClipboard(value);
-      return `Filled (native paste fallback after value-mismatch, ${value.length} chars)`;
+      await _nativeTypeKeys(value);
+      // Daylight: read the field back (compared in the page, shown masked like every read): native
+      // input that never arrived must not be reported as "Filled".
+      const back = await runJS(`(function(){${PAGE_FIELD_JS}var el=(window.mcpQueryVisible?window.mcpQueryVisible('${sel}'):document.querySelector('${sel}'));var v=el?String(el.value):'';return JSON.stringify({ok:v===${JSON.stringify(value.replace(/\r/g, ""))},shown:String(__mcpValue(el,v)||'')});})()`).catch(() => "");
+      let now = {};
+      try { now = JSON.parse(back); } catch {}
+      if (!now.ok) return `⚠️ Not filled: the field still holds "${String(now.shown || "").slice(0, 60)}" after a synthetic fill and native typing`;
+      return `Filled (native typing fallback after value-mismatch, ${value.length} chars)`;
     } catch (e) {
-      return `${result} (native paste fallback failed: ${e.message})`;
+      return `${result} (native typing fallback failed: ${e.message})`;
     }
   }
 
   // ProseMirror/contenteditable inside a dialog (LinkedIn share composer is the canonical
   // case). Synthetic events get rejected by isTrusted-gated paste handlers, and stray blur
-  // events dismiss the dialog. Use CGEvent Cmd+V — real paste, isTrusted:true, windowed so
-  // no focus steal. Requires the element to be focused + have a collapsed selection at end.
+  // events dismiss the dialog. Use native typing (Daylight: key events, isTrusted:true, posted
+  // to Safari's process, so no focus steal) into the focused editor, its content selected first.
   if (result === "__NATIVE_PASTE_DIALOG__") {
     const sel = escJsSingleQuote(selector);
     await runJS(
-      `(function(){var el=document.querySelector('${sel}');if(!el)return 'not-found';` +
+      `(function(){var el=(window.mcpQueryVisible?window.mcpQueryVisible('${sel}'):document.querySelector('${sel}'));if(!el)return 'not-found';` +
       `el.focus();` +
-      // Select all existing content so Cmd+V replaces (not appends)
+      // Select all existing content so the typed text replaces it (not appends)
       `var s=window.getSelection();if(s){var r=document.createRange();r.selectNodeContents(el);s.removeAllRanges();s.addRange(r);}` +
       `return 'focused';})()`
     );
     await new Promise(r => setTimeout(r, 50));
     try {
-      await _nativeTypeViaClipboard(value);
-      return `Filled CE (native paste in dialog, ${value.length} chars)`;
+      await _nativeTypeKeys(value);
+      // Daylight: read the editor back: native input that never arrived must not be reported as filled
+      const txt = await runJS(`(function(){var el=(window.mcpQueryVisible?window.mcpQueryVisible('${sel}'):document.querySelector('${sel}'));return el?String(el.innerText||el.textContent||''):'';})()`).catch(() => "");
+      if (String(txt).replace(/\s+/g, " ").indexOf(value.slice(0, 20).replace(/\s+/g, " ").trim()) < 0) return `⚠️ Not filled: native typing did not reach the editor (it shows "${String(txt).slice(0, 60)}")`;
+      return `Filled CE (native typing in dialog, ${value.length} chars)`;
     } catch (e) {
-      return `ERR native paste in dialog: ${e.message}`;
+      return `ERR native typing in dialog: ${e.message}`;
     }
   }
 
@@ -3203,12 +3304,14 @@ export async function verifyState({ selector, expected, ref }) {
   if (ref) selector = refSelector(ref);
   if (!selector) throw new Error("verifyState requires selector or ref");
   const sel = escJsSingleQuote(selector);
-  const exp = String(expected || '').replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\n/g, "\\n").replace(/\r/g, "");
-  const expSnippet = String(expected || '').substring(0, 30).replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\n/g, "\\n").replace(/\r/g, "");
+  // escJsSingleQuote, not a quote-and-newline replace: U+2028/U+2029 in `expected` must stay data (a READ
+  // tool, so the overlay never holds it). \r is dropped first, as before: a field's value has none.
+  const exp = escJsSingleQuote(String(expected || '').replace(/\r/g, ""));
+  const expSnippet = escJsSingleQuote(String(expected || '').substring(0, 30).replace(/\r/g, ""));
   return runJS(
     `(function(){
       ${PAGE_FIELD_JS}
-      var el = document.querySelector('${sel}');
+      var el = (window.mcpQueryVisible?window.mcpQueryVisible('${sel}'):document.querySelector('${sel}'));
       if (!el && window.mcpQuerySelectorDeep) el = window.mcpQuerySelectorDeep('${sel}');
       if (!el) return JSON.stringify({ match: false, mode: 'not-found', actual: '', expected: '${exp}' });
 
@@ -3277,7 +3380,7 @@ export async function verifyState({ selector, expected, ref }) {
 export async function clearField({ selector }) {
   const sel = escJsSingleQuote(selector);
   return runJS(
-    `(function(){var el=document.querySelector('${sel}');if(!el)return 'Element not found: ${sel}';if(el.isContentEditable){el.focus();document.execCommand('selectAll');document.execCommand('delete');el.dispatchEvent(new Event('input',{bubbles:true}));return 'Cleared (contenteditable)';}var t=el._valueTracker;if(t)t.setValue('x');var p=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;var d=Object.getOwnPropertyDescriptor(p,'value');if(d&&d.set)d.set.call(el,'');else el.value='';el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));el.dispatchEvent(new Event('blur',{bubbles:true}));return 'Cleared';})()`
+    `(function(){var el=(window.mcpQueryVisible?window.mcpQueryVisible('${sel}'):document.querySelector('${sel}'));if(!el)return 'Element not found: ${sel}';if(el.isContentEditable){el.focus();document.execCommand('selectAll');document.execCommand('delete');el.dispatchEvent(new Event('input',{bubbles:true}));return 'Cleared (contenteditable)';}var t=el._valueTracker;if(t)t.setValue('x');var p=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;var d=Object.getOwnPropertyDescriptor(p,'value');if(d&&d.set)d.set.call(el,'');else el.value='';el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));el.dispatchEvent(new Event('blur',{bubbles:true}));return 'Cleared';})()`
   );
 }
 
@@ -3292,7 +3395,7 @@ export async function selectOption({ selector, value, ref }) {
     finder = `mcpFindRef('${escJsSingleQuote(ref)}')`;
   } else if (selector) {
     const sel = escJsSingleQuote(selector);
-    finder = `(document.querySelector('${sel}')||mcpQuerySelectorDeep('${sel}'))`;
+    finder = `((window.mcpQueryVisible?window.mcpQueryVisible('${sel}'):document.querySelector('${sel}'))||mcpQuerySelectorDeep('${sel}'))`;
   } else {
     throw new Error("selectOption requires 'ref' or 'selector'");
   }
@@ -3344,16 +3447,16 @@ export async function fillForm({ fields }) {
   // Single JS call for ALL fields (instead of N separate osascript calls).
   // Same React-state-sync logic as `fill`: _valueTracker reset, prototype-correct setter,
   // InputEvent with inputType, composed events for shadow DOM, dialog-aware blur.
-  const fieldsJSON = JSON.stringify(fields.map(f => ({
-    s: escJsSingleQuote(f.selector),
-    v: f.value.replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\n/g, "\\n"),
-  })));
+  // Daylight: JSON.stringify alone. The values were escaped for a quoted JS string first, so the page got
+  // the escapes as text: O'Brien became O\'Brien and a newline a literal \n.
+  const fieldsJSON = JSON.stringify(fields.map(f => ({ s: String(f.selector), v: String(f.value) })));
   return runJS(
     `(function(){
       var fields = ${fieldsJSON};
       var results = [];
       fields.forEach(function(f) {
-        var el = document.querySelector(f.s);
+        var el = null;
+        try { el = window.mcpQueryVisible ? window.mcpQueryVisible(f.s) : document.querySelector(f.s); } catch (_qe) {}
         if (!el) {
           var roots = window.mcpCollectRoots ? window.mcpCollectRoots() : [document];
           for (var ri = 0; ri < roots.length && !el; ri++) {
@@ -3362,7 +3465,8 @@ export async function fillForm({ fields }) {
         }
         if (!el) { results.push('Not found: ' + f.s); return; }
         el.focus();
-        var inDlg = !!(el.closest && el.closest('[role="dialog"]'));
+        // Daylight: a combobox / autocomplete is not blurred either (it wipes what was typed)
+        var inDlg = !!(el.closest && el.closest('[role="dialog"]')) || el.getAttribute('role') === 'combobox' || el.hasAttribute('aria-autocomplete');
         if (el.isContentEditable) {
           try {
             var sel = window.getSelection();
@@ -3435,12 +3539,11 @@ const macKeyCodeMap = {
 // to the Safari window WITHOUT activating Safari or moving the mouse.
 // This produces isTrusted:true events that bypass React trust checks (Discord ProseMirror,
 // Slack virtualized editors, etc.) without any focus stealing. Requires Safari window ID.
-// Native type via clipboard paste (CGEvent Cmd+V targeted to Safari window).
-// Inserts text into ANY editor (ProseMirror, Slate, Draft.js, regular inputs,
-// contenteditable, cross-origin iframes) by going through the real paste pipeline.
-// Unlike safari_fill's synthetic paste, this updates the framework's internal
-// model state, so subsequent operations (like pressing Enter to submit in Discord)
-// see the text as "really there".
+// Native type: inputs and textareas through the accessibility tree, everything else
+// (ProseMirror, Slate, Draft.js, contenteditable, cross-origin iframes) as key events that
+// carry the text. Both are real (isTrusted) input. Unlike safari_fill's synthetic paste,
+// this updates the framework's internal model state, so subsequent operations (like
+// pressing Enter to submit in Discord) see the text as "really there".
 export async function nativeType(args) {
   await ensureHelpers();
   if (!args || !args.value) throw new Error("nativeType requires 'value'");
@@ -3449,11 +3552,14 @@ export async function nativeType(args) {
 
 async function _nativeTypeImpl({ value, selector, ref }) {
   const sel = ref ? refSelector(ref) : selector;
-  const findExpr = sel ? `document.querySelector('${escJsSingleQuote(sel)}')` : "document.activeElement";
+  const q = sel ? escJsSingleQuote(sel) : "";
+  const findExpr = sel ? `(window.mcpQueryVisible?window.mcpQueryVisible('${q}'):document.querySelector('${q}'))` : "document.activeElement";
   // An <input>/<textarea> takes the text through the accessibility tree: the value is
   // spliced in at the caret here, and WebKit applies it with isTrusted beforeinput/input
   // — any script, no clipboard, no keystrokes. Rich editors (contenteditable) and
-  // cross-origin iframes would lose their own model that way, so they keep the paste.
+  // cross-origin iframes would lose their own model that way, so they get key events that
+  // carry the text (Daylight: _nativeTypeKeysChecked; a Cmd+V posted to a background Safari
+  // is dropped on macOS 26, so the clipboard paste reported text that never arrived).
   const probe = await runJS(`(function(){
     var el = ${findExpr};
     if (!el) return JSON.stringify({kind: 'missing'});
@@ -3464,12 +3570,12 @@ async function _nativeTypeImpl({ value, selector, ref }) {
       return JSON.stringify({kind: 'value', next: v.slice(0, s) + ${JSON.stringify(value)} + v.slice(e), caret: s + ${value.length}});
     }
     el.focus();
-    return JSON.stringify({kind: 'paste'});
+    return JSON.stringify({kind: 'keys'});
   })()`);
   let p;
-  try { p = JSON.parse(probe); } catch { p = { kind: "paste" }; }
+  try { p = JSON.parse(probe); } catch { p = { kind: "keys" }; }
   if (p.kind === "missing") throw new Error(`Element not found: ${sel}`);
-  if (p.kind !== "value") return await _nativeTypeViaClipboard(value);
+  if (p.kind !== "value") return await _nativeTypeKeysChecked(value);
 
   const target = JSON.parse(await runJS(_axStampJs(findExpr, false)));
   if (target.error) throw new Error(`Element not found: ${sel || "focused element"}`);
@@ -3538,12 +3644,16 @@ export async function pressKey({ key, modifiers = [] }) {
       // Cross-origin iframe: JS can't paste into it, use CGEvent Cmd+V (no focus steal)
       const activeTag = await runJS(`document.activeElement ? document.activeElement.tagName : ''`);
       if (activeTag === 'IFRAME') {
-        // MUST have windowId — windowId=0 would steal focus and move mouse
-        const geo = await _getSafariWindowGeometry();
-        if (!geo.windowId) throw new Error("Cannot paste into iframe without Safari window ID — would steal focus");
-        await _helperNativeKeyboard(9, ["cmd"], geo.windowId);
-        await new Promise(r => setTimeout(r, 100)); // 100ms is enough for Cmd+V to process
-        return `Pressed: ${modifiers.join("+")}+v (CGEvent Cmd+V into iframe, no focus steal)`;
+        // Daylight: measured with the session's tab selected, as _nativeTypeKeys is: outside that section
+        // the geometry measured 'front window', and the key went to whichever window was in front.
+        return _withTargetTabFronted(async () => {
+          // MUST have windowId — windowId=0 would steal focus and move mouse
+          const geo = await _getSafariWindowGeometry();
+          if (!geo.windowId) throw new Error("Cannot paste into iframe without Safari window ID — would steal focus");
+          await _helperNativeKeyboard(9, ["cmd"], geo.windowId);
+          await new Promise(r => setTimeout(r, 100)); // 100ms is enough for Cmd+V to process
+          return `Pressed: ${modifiers.join("+")}+v (CGEvent Cmd+V into iframe, no focus steal)`;
+        });
       }
 
       const clipText = await osascript(`the clipboard as text`).catch(() => "");
@@ -3613,29 +3723,60 @@ export async function pressKey({ key, modifiers = [] }) {
       : /^[0-9]$/.test(jsKey) ? "Digit" + jsKey
         : jsKey);
   const safeCode = escJsSingleQuote(jsCode);
+  // Daylight: legacy keyCode / which. Many sites still route on them, and a synthetic event carries 0,
+  // so their own Enter / Escape / arrow handlers never ran.
+  const jsKeyCode = ({ "Enter": 13, "Tab": 9, "Escape": 27, " ": 32, "Backspace": 8, "Delete": 46, "ArrowLeft": 37, "ArrowUp": 38, "ArrowRight": 39, "ArrowDown": 40,
+    "Home": 36, "End": 35, "PageUp": 33, "PageDown": 34, "F1": 112, "F2": 113, "F3": 114, "F4": 115, "F5": 116, "F6": 117 })[jsKey]
+    || (/^[a-z0-9]$/i.test(jsKey) ? jsKey.toUpperCase().charCodeAt(0) : 0);
   const shiftKey = hasShift;
   const altKey = modifiers.some((m) => m.toLowerCase() === "alt");
 
   const result = await runJS(
     `(function(){
       var el = document.activeElement || document.body;
-      var opts = {key:'${safeKey}',code:'${safeCode}',bubbles:true,cancelable:true,shiftKey:${shiftKey},altKey:${altKey}};
+      var opts = {key:'${safeKey}',code:'${safeCode}',keyCode:${jsKeyCode},which:${jsKeyCode},bubbles:true,cancelable:true,shiftKey:${shiftKey},altKey:${altKey}};
       var down = new KeyboardEvent('keydown', opts);
       var prevented = !el.dispatchEvent(down);
       if (!prevented) {
         if ('${safeKey}' === 'Enter') {
-          if (el.tagName === 'INPUT') { el.form && el.form.dispatchEvent(new Event('submit',{bubbles:true})); }
-          else if (el.tagName === 'TEXTAREA') { document.execCommand('insertLineBreak'); }
+          /* Daylight: implicit submission the way Safari does it. Enter clicks the form's first submit button, so
+             that button's own click handler runs (a login button that calls preventDefault() and login()), and a
+             disabled one blocks it; with no submit button, only a form with a single text field submits.
+             requestSubmit() alone sent such a login form as a GET with the password in the URL, and saved forms
+             that have no submit button at all. */
+          var implicit = function (f) {
+            var b = f.querySelector('button:not([type]),button[type=submit],input[type=submit],input[type=image]');
+            if (b) { if (!b.disabled) b.click(); return; }
+            var n = 0;
+            for (var i = 0; i < f.elements.length; i++) if (f.elements[i].tagName === 'INPUT' && /^(text|search|url|tel|email|password|date|month|week|time|datetime-local|number)$/.test(f.elements[i].type)) n++;
+            if (n <= 1) { try { f.requestSubmit ? f.requestSubmit() : f.submit(); } catch (x) {} }
+          };
+          if (el.tagName === 'INPUT') {
+            if (/^(button|submit|reset|image)$/.test(el.type)) el.click();
+            else if (el.form && !/^(checkbox|radio|file|range|color|hidden)$/.test(el.type)) implicit(el.form);
+          }
+          else if (el.tagName === 'TEXTAREA') {
+            /* Daylight: a one-line search box built on a textarea (Google) submits on Enter */
+            if (el.form && !${shiftKey} && (el.getAttribute('role') === 'combobox' || /^(search|go|send)$/.test(el.enterKeyHint || ''))) implicit(el.form);
+            else { document.execCommand('insertLineBreak'); }
+          }
+          /* Daylight: Enter presses a focused button or summary and follows a focused link (a synthetic key has no default action) */
+          else if (el.tagName === 'BUTTON' || el.tagName === 'SUMMARY' || (el.tagName === 'A' && el.href)) { el.click(); }
           else if (el.isContentEditable && ${shiftKey}) { document.execCommand('insertLineBreak'); }
           // ContentEditable + Enter (no Shift): do NOT insertLineBreak.
           // Modern editors (Discord Slate, Slack, Notion, Medium) handle Enter
           // in their own keydown listener to trigger submit/send/newBlock.
           // insertLineBreak would double-act: the app submits AND we add a newline.
         } else if ('${safeKey}' === 'Tab') {
-          var focusable = [...document.querySelectorAll('input,textarea,select,button,a,[tabindex]')].filter(function(e){return e.tabIndex>=0;});
-          var idx = focusable.indexOf(el);
-          var next = ${shiftKey} ? focusable[idx-1] : focusable[idx+1];
-          if (next) next.focus();
+          /* Daylight: only elements that can take focus (no hidden input, disabled control, display:none, <a> without
+             href), and the move is checked: focusing a hidden csrf input left focus in the e-mail field, so the next
+             typing went into it */
+          var focusable = [...document.querySelectorAll('input,textarea,select,button,a[href],area[href],summary,iframe,[tabindex],[contenteditable=""],[contenteditable="true"]')].filter(function(e){ return e.tabIndex >= 0 && !e.disabled && !(e.tagName === 'INPUT' && e.type === 'hidden') && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden'; });
+          var idx = focusable.indexOf(el), step = ${shiftKey} ? -1 : 1;
+          for (var j = idx < 0 ? (step < 0 ? focusable.length - 1 : 0) : idx + step; j >= 0 && j < focusable.length; j += step) { focusable[j].focus(); if (document.activeElement === focusable[j]) break; }
+        } else if ('${safeKey}' === ' ') {
+          /* Daylight: Space presses a focused button, checkbox, radio or summary */
+          if (el.tagName === 'BUTTON' || el.tagName === 'SUMMARY' || (el.tagName === 'INPUT' && /^(checkbox|radio|button|submit|reset|image)$/.test(el.type))) el.click();
         } else if ('${safeKey}' === 'Backspace') {
           document.execCommand('delete');
         } else if ('${safeKey}' === 'Escape') {
@@ -3664,60 +3805,93 @@ export async function pressKey({ key, modifiers = [] }) {
   return `Pressed: ${modifiers.length ? modifiers.join("+") + "+" : ""}${key}`;
 }
 
-// ========== NATIVE TYPE VIA CLIPBOARD PASTE ==========
-// Uses OS-level clipboard + CGEvent Cmd+V to insert text. Produces a REAL paste event
-// that ProseMirror/Slate/Draft.js process through their native paste handlers, updating
-// internal model state (not just the DOM). Also works for cross-origin iframes.
-// NO focus steal — sends CGEvent Cmd+V targeted to Safari window ID.
+// ========== NATIVE TYPE VIA KEY EVENTS ==========
+// Daylight: native typing is key events that carry the text, posted to Safari's process (the
+// helper's `typeText`). They are real (isTrusted) input, so ProseMirror/Slate/Draft.js and
+// cross-origin iframes update their own model, not just the DOM. The old way, the clipboard
+// plus a Cmd+V posted the same way, does not paste while Safari is in the background on
+// macOS 26 (the menu shortcut is not processed), answered "Typed" anyway, and put the user's
+// clipboard through a save and restore.
 //
-// Why this matters: synthetic DOM manipulation (safari_fill's "synthetic paste") writes
-// to the DOM but doesn't update React/ProseMirror state. Discord's onSubmit reads from
-// state, not DOM, so Enter submits empty. This function fixes that by going through the
-// real paste pipeline.
-async function _nativeTypeViaClipboard(text) {
-  await _acquireClipboardLock();
-  let savedClipboard;
-  try {
-    // Save current clipboard
-    savedClipboard = await _saveClipboard();
-
-    // Set clipboard to our text via pipe (safe from shell injection)
-    await _pbcopy(text);
-
-    // Paste via CGEvent Cmd+V targeted to Safari window — NO activate, NO focus steal
-    // MUST have windowId — global CGEvent (windowId=0) would steal focus and move mouse
-    const geo = await _getSafariWindowGeometry();
-    if (!geo.windowId) {
-      throw new Error("Cannot native-paste without Safari window ID — would steal focus");
-    }
-    // keyCode 9 = V key, flags: ["cmd"]
-    await _helperNativeKeyboard(9, ["cmd"], geo.windowId);
-
-    // Wait for paste to settle
-    await new Promise(r => setTimeout(r, 100)); // 100ms is enough for Cmd+V to process
-    return `Typed ${text.length} chars (native paste into iframe)`;
-  } finally {
-    // ALWAYS restore the user's clipboard + release the lock — even if the daemon died
-    // mid-paste — so the user never silently inherits the tool's pasted text.
-    if (savedClipboard !== undefined) await _restoreClipboard(savedClipboard).catch(() => {});
-    if (_clipboardLocked) _releaseClipboardLock();
+// Keys posted to Safari's process go to its front window: with another Safari window in front
+// they never reach the agent's (checked on macOS 26.0), so the agent's window must be the front
+// one (its tab is selected there by _withTargetTabFronted). Every native key path asks here, and
+// a window that cannot be read refuses too. Nothing finer can be read while Safari is in the
+// background: Accessibility reports no focused element, and document.hasFocus() is false there
+// (and the tab stamp fakes it anyway). ponytail: not covered, the address bar of that same window
+// holding the focus.
+async function _assertKeysReachWindow(windowId, what) {
+  const front = Number(await osascriptFast(`tell application "Safari" to return (id of front window) as text`, { noFocusGuard: true }).catch(() => 0));
+  if (!windowId || front !== Number(windowId)) {
+    throw new Error(`Not ${what}: Safari's keyboard focus is in another Safari window (#${front || "?"}) in front of the agent's (#${windowId}), so native keys would land there. Use safari_press_key / safari_type_text, or retry later.`);
   }
+}
+function _helperCall(cmd, timeout, label) {
+  return _withHelperLock(() => new Promise((resolve, reject) => {
+    if (!_helperProc) startHelper();
+    if (!_helperProc || !_helperProc.stdin || !_helperProc.stdin.writable) { reject(new Error(`daylight-helper not available for ${label}`)); return; }
+    let resolved = false;
+    const timer = setTimeout(() => { if (resolved) return; resolved = true; _replaceHelperCb(cb, () => {}); reject(new Error(`${label} timeout`)); }, timeout);
+    function cb(line) {
+      if (resolved) return;
+      resolved = true;
+      clearTimeout(timer);
+      try { const parsed = JSON.parse(line); if (parsed.error) reject(new Error(parsed.error)); else resolve(parsed.result ?? ""); } catch { resolve(line); }
+    }
+    _helperQueue.push(cb);
+    try { _helperProc.stdin.write(_helperLine(cmd, cb)); } catch (e) { _dropHelperCb(cb); clearTimeout(timer); resolved = true; reject(e); }
+  }));
+}
+
+// The whole step runs with the session's tab selected (_withTargetTabFronted, a no-op for a caller that
+// is already inside one): the keys go to the window's selected tab, and the geometry and the window check
+// must measure the session's window. Called outside it (fill and type_text fallbacks, run_script), both
+// measured 'front window', the check compared that window with itself, and the keys went to the user's tab.
+async function _nativeTypeKeys(text) {
+  return _withTargetTabFronted(async () => {
+    await assertScreenUnlocked();
+    const geo = await _getSafariWindowGeometry();
+    if (!geo.windowId) throw new Error("Cannot native-type without Safari window ID — would steal focus");
+    await _assertKeysReachWindow(geo.windowId, "typed");
+    await _helperCall({ typeText: { text, windowId: geo.windowId } }, 5000 + text.length * 12, "native type");
+    await new Promise(r => setTimeout(r, 100));
+    return `Typed ${text.length} chars (native keys)`;
+  });
+}
+
+// Native typing into the focused element, checked: the field is read before and after (masked
+// like every read), so text that never arrived is reported instead of "Typed". A cross-origin
+// frame cannot be read, so the answer says so. With no focused field nothing is sent: the keys
+// would reach the page as its keyboard shortcuts.
+async function _nativeTypeKeysChecked(text) {
+  const read = `(function(){${PAGE_FIELD_JS}var a=document.activeElement;while(a&&a.shadowRoot&&a.shadowRoot.activeElement)a=a.shadowRoot.activeElement;if(!a||a===document.body||a===document.documentElement)return '__MCP_NOFIELD__';if(a.tagName==='IFRAME')return '__MCP_FRAME__';return 'value' in a?String(__mcpValue(a,a.value)):String(a.innerText||a.textContent||'');})()`;
+  const before = await runJS(read);
+  if (before === '__MCP_NOFIELD__') throw new Error("No focused element to type into: pass a selector or ref, or focus a field first");
+  const res = await _nativeTypeKeys(text);
+  if (before === '__MCP_FRAME__') return res + ' into a cross-origin frame (it cannot be read back)';
+  const after = await runJS(read).catch(() => before);
+  if (after === before) return `⚠️ Not typed: the focused field did not change (it holds "${String(after).slice(0, 60)}")`;
+  return res;
 }
 
 export async function typeText({ text, selector, ref }) {
   if (ref) selector = refSelector(ref);
   if (selector) {
     const sel = escJsSingleQuote(selector);
-    await runJS(`document.querySelector('${sel}')?.focus()`);
+    // Daylight: the target must exist and take focus. Otherwise the text went into whatever had focus
+    // before (the previous field: "a@b.comSAVE10") and the tool still said "Typed".
+    const got = await runJS(`(function(){var el=(window.mcpQueryVisible?window.mcpQueryVisible('${sel}'):document.querySelector('${sel}'));if(!el)return 'none';el.focus();var a=document.activeElement;while(a&&a.shadowRoot&&a.shadowRoot.activeElement)a=a.shadowRoot.activeElement;return a===el||el.contains(a)?'ok':'nofocus';})()`);
+    if (got === 'none') throw new Error(`Element not found: ${selector}`);
+    if (got === 'nofocus') throw new Error(`Element cannot take focus, nothing typed: ${selector}`);
     // Quick poll for focus to settle (was 200ms fixed sleep)
     await new Promise((r) => setTimeout(r, 30));
   }
 
   // Cross-origin iframe detection: JS can't access content inside cross-origin iframes.
-  // When activeElement is an IFRAME, use native clipboard paste via System Events.
+  // When activeElement is an IFRAME, use native typing (key events posted to Safari).
   const activeTag = await runJS(`document.activeElement ? document.activeElement.tagName : ''`);
   if (activeTag === 'IFRAME') {
-    return await _nativeTypeViaClipboard(text);
+    return (await _nativeTypeKeys(text)) + ' into a cross-origin frame (it cannot be read back)';
   }
 
   // Use execCommand("insertText") — the ONLY approach that works for BOTH:
@@ -3746,7 +3920,7 @@ export async function typeText({ text, selector, ref }) {
 
   // If JS typing failed and we're somehow in an iframe context, try native fallback
   if (result === 'Could not type') {
-    return await _nativeTypeViaClipboard(text);
+    return await _nativeTypeKeys(text);
   }
 
   return result;
@@ -3873,49 +4047,47 @@ export async function replaceEditorContent({ text }) {
 
   // Airtable-style embed where React fiber sync failed (wrapper.onChange was
   // a no-op, or the site guards writes by permission/readOnly). Fall back to
-  // native clipboard paste via CGEvent: forces readOnly=false first, focuses the
-  // textarea, and sends Cmd+A/Cmd+V to the Safari window (Safari stays in the background).
+  // real key input: forces readOnly=false first, focuses the textarea, selects all
+  // and types the text (Safari stays in the background). Daylight: all of it with the
+  // session's tab selected (_withTargetTabFronted), so the keys reach that tab, and as
+  // key events, not the clipboard + Cmd+V, which a background Safari does not process on
+  // macOS 26 (see _nativeTypeKeys). Monaco reshapes typed text (auto-indent, closing
+  // brackets), so the model is read back: anything but the exact text falls through.
   if (mpParsed && mpParsed.kind === 'monaco' && mpParsed.hasTextarea) {
     try {
-      // Step 1: Install editor capture hook (if not already) + try to find visible editable editor
-      await runJS(
-        `(function(){
-          if (!window.__mcpEditorHook) {
-            window.__mcpEditorHook = true;
-            window.__mcpCapturedEditors = [];
-            try { monaco.editor.onDidCreateEditor(function(e){window.__mcpCapturedEditors.push(e);}); } catch(e){}
-          }
-          // Force readOnly=false on all existing editors (harmless if already false)
-          try {
-            (window.__mcpCapturedEditors || []).forEach(function(e){
-              try { if (e.updateOptions) e.updateOptions({readOnly: false}); } catch(_){}
-            });
-          } catch(e){}
-          return 'hook-installed';
-        })()`
-      );
-      // Step 2: Focus Monaco's input textarea. Safari is NOT activated: the keystrokes
-      // below go to Safari's process (postToPid), which reaches a background window —
-      // activating Safari here took the user's focus on every Monaco replace.
-      await runJS(`(function(){var t=document.querySelector('.monaco-editor textarea.inputarea');if(t){t.focus();return 'focused';}return 'no-textarea';})()`);
-      await new Promise(r => setTimeout(r, 100));
-      const { windowId: winId } = await _getSafariWindowGeometry();
-      if (!winId) throw new Error("no Safari window id for background keystrokes");
-      // Step 3: Cmd+A, then the text through the clipboard + Cmd+V, to the Safari window
-      await _helperNativeKeyboard(0, ["cmd"], winId);
-      await new Promise(r => setTimeout(r, 100));
-      await _acquireClipboardLock();
-      try {
-        const savedClip = await _saveClipboard();
-        await _pbcopy(text);
-        await _helperNativeKeyboard(9, ["cmd"], winId);
-        await new Promise(r => setTimeout(r, 200));
-        await _restoreClipboard(savedClip);
-      } finally {
-        _releaseClipboardLock();
-      }
-      await new Promise(r => setTimeout(r, 300));
-      return 'Monaco(native-paste): replaced ' + text.split('\n').length + ' lines';
+      const same = await _withTargetTabFronted(async () => {
+        // Step 1: Install editor capture hook (if not already) + try to find visible editable editor
+        await runJS(
+          `(function(){
+            if (!window.__mcpEditorHook) {
+              window.__mcpEditorHook = true;
+              window.__mcpCapturedEditors = [];
+              try { monaco.editor.onDidCreateEditor(function(e){window.__mcpCapturedEditors.push(e);}); } catch(e){}
+            }
+            // Force readOnly=false on all existing editors (harmless if already false)
+            try {
+              (window.__mcpCapturedEditors || []).forEach(function(e){
+                try { if (e.updateOptions) e.updateOptions({readOnly: false}); } catch(_){}
+              });
+            } catch(e){}
+            return 'hook-installed';
+          })()`
+        );
+        // Step 2: Focus Monaco's input textarea. Safari is NOT activated: the keystrokes
+        // below go to Safari's process (postToPid), which reaches a background window —
+        // activating Safari here took the user's focus on every Monaco replace.
+        await runJS(`(function(){var t=document.querySelector('.monaco-editor textarea.inputarea');if(t){t.focus();return 'focused';}return 'no-textarea';})()`);
+        await new Promise(r => setTimeout(r, 100));
+        const { windowId: winId } = await _getSafariWindowGeometry();
+        if (!winId) throw new Error("no Safari window id for background keystrokes");
+        // Step 3: Cmd+A, then the text as key events, to the Safari window
+        await _helperNativeKeyboard(0, ["cmd"], winId);
+        await new Promise(r => setTimeout(r, 100));
+        await _nativeTypeKeys(text);
+        // Step 4: read the model back
+        return runJS(`(function(){try{var m=(typeof monaco!=='undefined')?monaco:window.monaco;var ms=m.editor.getModels();return ms[ms.length-1].getValue().replace(/\\r/g,'')==='${escJsSingleQuote(text.replace(/\r/g, ''))}'?'1':'0';}catch(e){return '0';}})()`);
+      });
+      if (same === '1') return 'Monaco(native-keys): replaced ' + text.split('\n').length + ' lines';
     } catch(e) {
       // Fall through to remaining editor-type checks
     }
@@ -4070,8 +4242,9 @@ async function _screenshotFronted({ fullPage }) {
           );
           try {
             await new Promise((r) => setTimeout(r, 500));
-            // Route capture through the TCC-granted helper (NSAppleScript → do shell script):
-            // under the launchd daemon, node has no Screen Recording grant — the helper does.
+            // Capture through the helper (NSAppleScript → do shell script). macOS checks Screen Recording
+            // for the app your MCP client runs in, not for the helper (under launchd: node, and the helper
+            // too if this still fails; see safari_doctor).
             await osascriptFast(
               `do shell script "/usr/sbin/screencapture -l${windowId} -o -x '${tmpFile}'"`,
               { timeout: 15000 }
@@ -4089,7 +4262,9 @@ async function _screenshotFronted({ fullPage }) {
             const testData = await readFile(tmpFile);
             if (testData.length < 100) throw new Error("empty");
           } catch (_) {
-            // Fallback: do shell script via the TCC-granted helper (node lacks Screen Recording under launchd)
+            // Fallback: the same capture through the helper (do shell script). macOS checks Screen Recording
+            // for the app your MCP client runs in either way, not for the helper (under launchd: node, and
+            // the helper too if this still fails; see safari_doctor).
             await osascriptFast(
               `do shell script "/usr/sbin/screencapture -l${windowId} -o -x '${tmpFile}'"`,
               { timeout: 15000 }
@@ -4156,7 +4331,9 @@ async function _screenshotFronted({ fullPage }) {
           const fullFile = tmpFile.replace(/\.png$/, "-full.png");
           const cropFile = tmpFile.replace(/\.png$/, "-crop.jpg");
           try {
-            // Direct first (VS Code / terminal grant), helper second (launchd daemon has no grant of its own)
+            // A direct execFile first, else the same capture through the helper (do shell script). macOS checks Screen
+            // Recording for the app your MCP client runs in either way, not for the helper (under launchd: node, and
+            // the helper too if this still fails; see safari_doctor).
             await execFileAsync("/usr/sbin/screencapture", ["-x", fullFile], { timeout: 15000 })
               .catch(() => osascriptFast(`do shell script "/usr/sbin/screencapture -x '${fullFile}'"`, { timeout: 15000 }));
             await execFileAsync("sips", [
@@ -4227,7 +4404,7 @@ async function _screenshotElementFronted({ selector }) {
   // Use html2canvas-like approach: capture element via SVG foreignObject
   const result = await runJS(
     `(async function(){
-      var el = document.querySelector('${sel}');
+      var el = (window.mcpQueryVisible?window.mcpQueryVisible('${sel}'):document.querySelector('${sel}'));
       if (!el) return 'Element not found: ${sel}';
       var rect = el.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) return 'Element has no dimensions';
@@ -4289,13 +4466,13 @@ async function _screenshotElementFronted({ selector }) {
 
       // Get element bounds relative to screen
       const bounds = await runJS(
-        `(function(){var el=document.querySelector('${sel}');if(!el)return '';var r=el.getBoundingClientRect();return JSON.stringify({x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height),dpr:(window.devicePixelRatio||1)});})()`
+        `(function(){var el=(window.mcpQueryVisible?window.mcpQueryVisible('${sel}'):document.querySelector('${sel}'));if(!el)return '';var r=el.getBoundingClientRect();return JSON.stringify({x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height),dpr:(window.devicePixelRatio||1)});})()`
       );
       if (!bounds) throw new Error(typeof result === 'string' && result.startsWith('Element') ? result : 'Element not found for screenshot');
 
-      // Full window screenshot then crop with sips. Direct execFile works when this process
-      // has Screen Recording (stdio mode); under the launchd daemon it doesn't — fall back
-      // to the TCC-granted helper.
+      // Full window screenshot then crop with sips: a direct execFile, else the same capture through the
+      // helper. macOS checks Screen Recording for the app your MCP client runs in either way, not for the
+      // helper (under launchd: node, and the helper too if this still fails; see safari_doctor).
       try {
         await execFileAsync("/usr/sbin/screencapture", ["-l" + windowId, "-o", "-x", tmpFile]);
       } catch {
@@ -4533,7 +4710,8 @@ end tell`, { timeout: 13000 });
       if (err.tabUnproven) throw err;
       return stampAndRead({ timeout: 15000, subprocess: true });
     }));
-    info = JSON.stringify({ title: page.title, url: page.url, tabIndex: tab.idx });
+    // windowId: the window the tab was made in (showSessionTab addresses it by that id).
+    info = JSON.stringify({ title: page.title, url: page.url, tabIndex: tab.idx, windowId: Number(at[1]) });
   } catch (err) {
     failure = err;
   }
@@ -4557,6 +4735,137 @@ end tell`, { timeout: 13000 });
     if (parsed.url && parsed.url !== 'about:blank') _st().activeTabURL = parsed.url;
   } catch {}
   return info;
+}
+
+// Daylight: select this session's tab in its own window, `windowId` (the one newTab reports), so the
+// user can watch the overlay there (the overlay asks after safari_new_tab). One script finds the tab by
+// the session's marker in that window and selects it: never 'front window' or a bare index, which could
+// select another window's tab or one the user opened meanwhile. Through osascriptFast and its focus
+// guard, so Safari is not left activated. Changes no session state; answers whether it selected the tab.
+export async function showSessionTab(windowId) {
+  const win = _windowById(windowId);
+  const marker = _st().activeTabMarker;
+  if (!win || !marker) return false;
+  const done = await osascriptFast(`tell application "Safari"
+  set w to ${win}
+  repeat with i from (count of tabs of w) to 1 by -1
+    try
+      with timeout of 2 seconds
+        if (do JavaScript "${_doJSLiteral(_markerCheckJS(marker))}" in tab i of w) is "1" then
+          tell w to set current tab to tab i
+          return "1"
+        end if
+      end timeout
+    end try
+  end repeat
+  return "0"
+end tell`, { timeout: 5000 }).catch(() => "0");
+  return String(done).trim() === "1";
+}
+
+// Daylight: Stop and Resume outside the page. The overlay's Stop and Resume live in the page, where its own
+// scripts can hide, break or fake them, and a Stop pressed there is lost when the page moves to another site
+// before the server reads it. stopButton(): the menu bar item, `daylight-helper --stop-button`, its own
+// process (no script on the helper's main thread delays a click), started when the overlay first acts (and
+// again at the next page action if it went away) and gone with the server; it names the agent (agentName()).
+// It prints "stop" for a click on its Stop and "resume" for the "▶ Resume agent" entry of the menu it carries
+// while it reads stopped: menuClicks() says how many there were, which came last and whether the item reads
+// stopped now. setHeld(): the overlay says which of its sessions act and which are held, and endSession()
+// which ended (a late setHeld() of an ended session changes nothing); the item offers Resume only while every
+// session that acts is held (HTTP mode: one item for many sessions), so a session that runs always has its Stop
+// there. While no session acts (none yet, or every one ended) it keeps what it reads if its last click was Stop,
+// which then also holds the session that comes next (a client that reconnects); else it reads Stop, since a
+// page's Stop belongs to its session and the next one starts unheld. A click on Stop holds them all; Resume lets
+// them all go (each at its next call) and closes any Resume dialog still open.
+let _menu = { n: 0, last: "" }, _menuState = "running";
+// ponytail: _ended keeps every ended session's id for the server's life (a few dozen bytes each); prune ids older
+// than the longest call if an HTTP daemon ever serves enough sessions for that to matter
+const _live = new Set(), _held = new Set(), _ended = new Set();
+export function menuClicks() { return { ..._menu, stopped: _menuState === "stopped" }; }
+function _menuSay() {
+  const state = !_live.size ? (_menu.last === "stop" ? _menuState : "running") : _held.size === _live.size ? "stopped" : "running";
+  if (state === _menuState) return;
+  _menuState = state;
+  try { _stopButtonProc?.stdin.write(state + "\n"); } catch { /* the item is gone; the page's Stop stays */ }
+}
+export function setHeld(id, on) {
+  if (_ended.has(id)) return;
+  _live.add(id);
+  if (on) _held.add(id); else _held.delete(id);
+  _menuSay();
+}
+export function endSession(id) {
+  _ended.add(id);
+  _live.delete(id);
+  _held.delete(id);
+  _menuSay();
+}
+// DAYLIGHT_AGENT_NAME as the pill, the menu bar item and the Resume dialog show it: trimmed, at most 24 characters
+export function agentName() { return [...String(process.env.DAYLIGHT_AGENT_NAME || "").trim()].slice(0, 24).join(""); }
+export function stopButton() {
+  if (_stopButtonProc || process.env.DAYLIGHT_NO_HELPER === "1") return;
+  try {
+    const p = _stopButtonProc = spawn(join(__dirname, "daylight-helper"), ["--stop-button"],
+      { stdio: ["pipe", "pipe", "ignore"], env: { ...process.env, DAYLIGHT_AGENT_NAME: agentName() } });
+    let buf = "";
+    p.stdout.on("data", (chunk) => {
+      const lines = (buf + chunk).split("\n");
+      buf = lines.pop();
+      for (const line of lines.map((l) => l.trim())) {
+        if (line !== "stop" && line !== "resume") continue;
+        _menu = { n: _menu.n + 1, last: line };
+        if (line === "stop") for (const id of _live) _held.add(id);
+        else { _held.clear(); for (const d of _dialogs) try { d.kill("SIGTERM"); } catch { /* gone */ } }
+        // what the item turned to on that click, which now fits every session (all held, or none)
+        _menuState = line === "stop" ? "stopped" : "running";
+      }
+    });
+    // gone (crashed, killed): the next page action starts it again, reading what it read
+    // ponytail: no backoff, so a helper that cannot start at all is spawned again at every page action; count
+    // failed starts and give up after a few if that ever shows up
+    const gone = () => { if (_stopButtonProc === p) _stopButtonProc = null; };
+    p.on("exit", gone);
+    p.on("error", gone);
+    p.stdin.on("error", () => {});
+    p.stdin.write(_menuState === "stopped" ? "stopped\nshow\n" : "show\n");
+  } catch { /* no menu bar Stop; the page's stays */ }
+}
+// A Resume pressed on the page, confirmed in a macOS dialog of its own osascript process (not the helper, whose
+// main thread runs every script). The dialog names the agent (agentName()) and `host`, the host of the
+// session's tab as Safari reports it (sessionTabHost), both passed as arguments, never as script text. "Keep
+// stopped" is the default and the cancel button (Return and Esc keep the Stop), and so is no answer within 45 s
+// (an MCP client may give up on a call after 60 s) or a dialog that cannot be shown. `run`: tests pass their own.
+/** @param {(file: string, args: string[], opts: any) => Promise<{ stdout: string }> & { child?: any }} [run] */
+export async function confirmResume(run = execFileAsync, host = "") {
+  const name = agentName();
+  const text = `Let ${name ? `“${name}”` : "the agent"} continue ${host ? `on ${host}` : "in Safari"}?\n\n` +
+    "Resume was pressed on the page. Choose Resume only if that was you.";
+  const script = ["on run argv", "activate", 'display dialog (item 1 of argv) with title "Daylight" buttons {"Keep stopped", "Resume"} ' +
+    'default button "Keep stopped" cancel button "Keep stopped" with icon caution giving up after 45', "end run"];
+  let child = null;
+  try {
+    const pending = run("/usr/bin/osascript", [...script.flatMap((l) => ["-e", l]), text], { timeout: 50000 });
+    child = pending?.child || null;
+    if (child) _dialogs.add(child);
+    const { stdout } = await pending;
+    return /button returned:Resume\b/.test(String(stdout)) && !/gave up:true/.test(String(stdout));
+  } catch {
+    return false;
+  } finally {
+    _dialogs.delete(child);
+  }
+}
+// The host of this session's tab as Safari reports its URL (no page script answers for it), for the Resume
+// dialog; "" when the tab cannot be proven.
+export async function sessionTabHost() {
+  try {
+    await refreshTargetWindow();
+    const { idx, win } = await _resolveSessionTab();
+    if (!idx) return "";
+    return new URL(String(await osascriptFast(`tell application "Safari" to return URL of tab ${idx} of ${win || getTargetWindowRef()}`)).trim()).host;
+  } catch {
+    return "";
+  }
 }
 
 // A tab index this session can prove it owns, or null. Destructive paths only: they may
@@ -5003,7 +5312,7 @@ export async function evaluate({ script }) {
 export async function getElementInfo({ selector }) {
   const sel = escJsSingleQuote(selector);
   return runJS(
-    `(function(){${PAGE_FIELD_JS}var el=document.querySelector('${sel}');if(!el)return 'Element not found';var r=el.getBoundingClientRect();return JSON.stringify({tag:el.tagName,text:el.textContent.trim().substring(0,200),href:el.href||'',value:__mcpValue(el,el.value||''),visible:r.width>0&&r.height>0,rect:{x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height)},attrs:Object.fromEntries([...el.attributes].map(function(a){return[a.name,(a.name==='value'?__mcpValue(el,a.value):a.value).substring(0,100)]}))})})()`
+    `(function(){${PAGE_FIELD_JS}var el=(window.mcpQueryVisible?window.mcpQueryVisible('${sel}'):document.querySelector('${sel}'));if(!el)return 'Element not found';var r=el.getBoundingClientRect();return JSON.stringify({tag:el.tagName,text:el.textContent.trim().substring(0,200),href:el.href||'',value:__mcpValue(el,el.value||''),visible:r.width>0&&r.height>0,rect:{x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height)},attrs:Object.fromEntries([...el.attributes].map(function(a){return[a.name,(a.name==='value'?__mcpValue(el,a.value):a.value).substring(0,100)]}))})})()`
   );
 }
 
@@ -5021,7 +5330,7 @@ export async function hover({ selector, x, y, ref }) {
   if (selector) {
     const sel = escJsSingleQuote(selector);
     return runJS(
-      `(function(){var el=document.querySelector('${sel}');if(!el)return 'Element not found';el.scrollIntoView({block:'center'});el.dispatchEvent(new MouseEvent('mouseover',{bubbles:true}));el.dispatchEvent(new MouseEvent('mouseenter',{bubbles:true}));return 'Hovered: '+el.tagName;})()`
+      `(function(){var el=(window.mcpQueryVisible?window.mcpQueryVisible('${sel}'):document.querySelector('${sel}'));if(!el)return 'Element not found';el.scrollIntoView({block:'center'});el.dispatchEvent(new MouseEvent('mouseover',{bubbles:true}));el.dispatchEvent(new MouseEvent('mouseenter',{bubbles:true}));return 'Hovered: '+el.tagName;})()`
     );
   }
   if (x !== undefined && y !== undefined) {
@@ -5108,7 +5417,7 @@ export async function drag({ sourceSelector, targetSelector, sourceX, sourceY, t
     const tgtSel = escJsSingleQuote(targetSelector);
     return runJS(
       `(function(){` +
-      `var src=document.querySelector('${srcSel}');var tgt=document.querySelector('${tgtSel}');` +
+      `var src=(window.mcpQueryVisible?window.mcpQueryVisible('${srcSel}'):document.querySelector('${srcSel}'));var tgt=(window.mcpQueryVisible?window.mcpQueryVisible('${tgtSel}'):document.querySelector('${tgtSel}'));` +
       `if(!src)return 'Source not found: ${srcSel}';if(!tgt)return 'Target not found: ${tgtSel}';` +
       `var sr=src.getBoundingClientRect();var tr=tgt.getBoundingClientRect();` +
       `var sx=sr.x+sr.width/2,sy=sr.y+sr.height/2,tx=tr.x+tr.width/2,ty=tr.y+tr.height/2;` +
@@ -5220,7 +5529,7 @@ export async function uploadFile({ selector, filePath, forceNative = false, veri
   const imageFormats = new Set(['webp', 'heic', 'heif', 'tiff', 'tif']);
   if (imageFormats.has(ext)) {
     const accept = await runJS(
-      `(function(){var el=document.querySelector('${sel}');if(!el){var roots=window.mcpCollectRoots?window.mcpCollectRoots():[document];for(var i=0;i<roots.length;i++){el=roots[i].querySelector('${sel}');if(el)break;}}return el?(el.getAttribute('accept')||''):'';})()`,
+      `(function(){var el=(window.mcpQueryVisible?window.mcpQueryVisible('${sel}'):document.querySelector('${sel}'));if(!el){var roots=window.mcpCollectRoots?window.mcpCollectRoots():[document];for(var i=0;i<roots.length;i++){el=roots[i].querySelector('${sel}');if(el)break;}}return el?(el.getAttribute('accept')||''):'';})()`,
       { elsewhere }
     ).catch(() => '');
     const acceptStr = String(accept || '').toLowerCase();
@@ -5236,7 +5545,7 @@ export async function uploadFile({ selector, filePath, forceNative = false, veri
         fileName = basename(tmpPng);
         ext = 'png';
       } catch (sipsErr) {
-        console.error(`[Safari MCP] sips conversion failed (${ext}→png): ${sipsErr.message}. Continuing with original.`);
+        console.error(`[Daylight] sips conversion failed (${ext}→png): ${sipsErr.message}. Continuing with original.`);
       }
     }
   }
@@ -5364,7 +5673,7 @@ export async function uploadFile({ selector, filePath, forceNative = false, veri
     } while (Date.now() < deadline && !(before >= 0 && after > before));
     if (before >= 0 && after >= 0 && after <= before) {
       ghostPickup = true;
-      console.error(`[Safari MCP] upload_file: ghost pickup on ${sel} (previews ${before}→${after}) — escalating to native dialog`);
+      console.error(`[Daylight] upload_file: ghost pickup on ${sel} (previews ${before}→${after}) — escalating to native dialog`);
     }
   }
 
@@ -5420,7 +5729,7 @@ async function _nativeFileUpload(sel, absPath, safeName) {
   }
   // 1. Make the input clickable (hidden inputs have no hit-box) and read its viewport centre.
   const coordsJson = await runJS(
-    `(function(){var el=document.querySelector('${sel}');if(!el){var all=document.querySelectorAll('*');for(var i=0;i<all.length;i++){var sr=all[i].shadowRoot;if(sr){el=sr.querySelector('${sel}');if(el)break;}}}if(!el)return JSON.stringify({error:'Element not found: ${sel}'});el.setAttribute('data-mcp-oldstyle',el.getAttribute('style')||'');el.style.cssText='position:fixed !important;top:42% !important;left:38% !important;width:320px !important;height:120px !important;opacity:0.02 !important;z-index:2147483647 !important;display:block !important;visibility:visible !important;pointer-events:auto !important';var r=el.getBoundingClientRect();return JSON.stringify({x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)});})()`
+    `(function(){var el=(window.mcpQueryVisible?window.mcpQueryVisible('${sel}'):document.querySelector('${sel}'));if(!el){var all=document.querySelectorAll('*');for(var i=0;i<all.length;i++){var sr=all[i].shadowRoot;if(sr){el=sr.querySelector('${sel}');if(el)break;}}}if(!el)return JSON.stringify({error:'Element not found: ${sel}'});el.setAttribute('data-mcp-oldstyle',el.getAttribute('style')||'');el.style.cssText='position:fixed !important;top:42% !important;left:38% !important;width:320px !important;height:120px !important;opacity:0.02 !important;z-index:2147483647 !important;display:block !important;visibility:visible !important;pointer-events:auto !important';var r=el.getBoundingClientRect();return JSON.stringify({x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)});})()`
   );
   let c;
   try { c = JSON.parse(coordsJson); } catch { throw new Error("coord parse failed: " + coordsJson); }
@@ -5434,7 +5743,7 @@ async function _nativeFileUpload(sel, absPath, safeName) {
     // 4. Restore the input's original style — also when the click or the dialog threw, or the
     //    page keeps an invisible full-size overlay that swallows clicks.
     filesLen = await runJS(
-      `(function(){var el=document.querySelector('${sel}');if(!el)return 'gone';var old=el.getAttribute('data-mcp-oldstyle');if(old!==null){if(old){el.setAttribute('style',old);}else{el.removeAttribute('style');}el.removeAttribute('data-mcp-oldstyle');}return String(el.files?el.files.length:0);})()`
+      `(function(){var el=(window.mcpQueryVisible?window.mcpQueryVisible('${sel}'):document.querySelector('${sel}'));if(!el)return 'gone';var old=el.getAttribute('data-mcp-oldstyle');if(old!==null){if(old){el.setAttribute('style',old);}else{el.removeAttribute('style');}el.removeAttribute('data-mcp-oldstyle');}return String(el.files?el.files.length:0);})()`
     ).catch(() => "?");
   }
   // A dialog that never opened selected nothing; reporting "Uploaded" here sent callers on as if it had.
@@ -5460,7 +5769,7 @@ async function _clickInputAndDriveDialog(c, absPath) {
   // A targeted (windowId) click does NOT open the OS file dialog — that requires a real,
   // hardware-like click that physically moves the cursor. Use the legacy path (windowId=0)
   // for THIS click only; it briefly moves the mouse to the input, which opens the NSOpenPanel.
-  await _helperNativeClick(screenX, screenY, false, 0);
+  await _helperNativeClick(screenX, screenY, false, 0, 5000, geo.windowId);
 
   // 3. Drive the NSOpenPanel: wait for the sheet, Cmd+Shift+G, type the absolute path, confirm.
   const pathEsc = absPath.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
@@ -5716,8 +6025,9 @@ export async function savePDF({ path: pdfPath }) {
     const windowId = windowIdRaw != null && /^\d+$/.test(String(windowIdRaw).trim()) ? String(windowIdRaw).trim() : null;
     if (!windowId) throw new Error("Cannot get Safari window ID for PDF capture");
     try {
-      // Route capture through the TCC-granted helper (NSAppleScript → do shell script):
-      // under the launchd daemon, node has no Screen Recording grant — the helper does.
+      // Capture through the helper (NSAppleScript → do shell script). macOS checks Screen Recording for
+      // the app your MCP client runs in, not for the helper (under launchd: node, and the helper too if
+      // this still fails; see safari_doctor).
       await osascriptFast(
         `do shell script "/usr/sbin/screencapture -l${windowId} -o -x '${tmpPng}'"`,
         { timeout: 15000 }
@@ -5866,6 +6176,7 @@ export async function takeSnapshot({ selector, _gen } = {}) {
           if(el.href)meta.href=el.href;
           var _al=el.getAttribute('aria-label');if(_al)meta.al=_al;
           if(el.placeholder)meta.ph=el.placeholder;
+          var _rw=el.closest&&el.closest('tr,[role=row],li,[role=listitem],[role=option],[role=treeitem]');meta.row=_rw&&_rw!==el?String(_rw.innerText||'').replace(/\\s+/g,' ').trim().substring(0,40):'';
           meta.cx=Math.round(window.scrollX+rect.left+rect.width/2);
           meta.cy=Math.round(window.scrollY+rect.top+rect.height/2);
           window.__mcpRefs[ref]=meta;
@@ -5940,10 +6251,20 @@ export function refSelector(ref) {
 // Execute multiple safari.js operations in a single tool call
 // Avoids round-trip overhead of calling tools one by one
 // script is a JSON array of steps: [{action: "navigate", args: {url: "..."}}, {action: "click", args: {selector: "..."}}, ...]
-export async function runScript({ steps, onStep, actions: overrides = {} }) {
+// Daylight: asked before every run_script step (the agent cursor's Stop check), so a Stop pressed while a
+// batch runs holds the rest of it; the batch as a whole was checked only once, before its first step.
+// `stepGate` is that check for this call: in HTTP mode every session has its own overlay, and the one
+// process-wide gate (setRunScriptStepGate) held whichever session installed last. The global stays the
+// fallback for a caller that passes none.
+let _runScriptStepGate = null;
+export function setRunScriptStepGate(fn) { _runScriptStepGate = fn; }
+
+export async function runScript({ steps, onStep, actions: overrides = {}, stepGate }) {
+  const gate = typeof stepGate === "function" ? stepGate : typeof _runScriptStepGate === "function" ? _runScriptStepGate : null;
   const results = [];
   for (const step of steps) {
     const { action, args = {} } = step;
+    if (gate) await gate(action, args);
     // Safety callback (tab-ownership, wired by index.js) runs OUTSIDE the per-step
     // try/catch: a refusal must abort the whole batch, not be recorded as a step
     // error and silently continue to the next step.
@@ -6556,11 +6877,11 @@ export async function overrideGeolocation({ latitude, longitude, accuracy = 100 
 export async function getComputedStyles({ selector, properties }) {
   const sel = escJsSingleQuote(selector);
   const propsFilter = properties
-    ? `.filter(function(p){return [${properties.map((p) => `'${String(p).replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`).join(",")}].includes(p)})`
+    ? `.filter(function(p){return [${properties.map((p) => `'${escJsSingleQuote(p)}'`).join(",")}].includes(p)})`
     : "";
   return runJS(
     `(function(){
-      var el = document.querySelector('${sel}');
+      var el = (window.mcpQueryVisible?window.mcpQueryVisible('${sel}'):document.querySelector('${sel}'));
       if (!el) return JSON.stringify({ error: 'Element not found' });
       var styles = window.getComputedStyle(el);
       var result = {};
@@ -6710,7 +7031,7 @@ export function macosCompatNote(productVersion) {
   }
   const risky = major >= 26;
   const line = risky
-    ? `macOS ${raw} ⚠ raw CGEvent input is filtered on macOS 26+ (issue #29) — clicks are covered: safari_native_click presses via Accessibility first. Native keyboard/hover still ride CGEvent, so prefer safari_evaluate or safari_click for those on trust-gated forms.`
+    ? `macOS ${raw} ⚠ raw CGEvent input is filtered on macOS 26+ (issue #29) — safari_native_click presses and safari_native_type fills inputs through the accessibility tree; native keys, and typing into rich editors, go to Safari's process and arrive with Safari in the background (checked on macOS 26.0); native hover still rides CGEvent.`
     : `macOS ${raw} — CGEvent native input supported.`;
   return { version: raw, major, risky, line };
 }
@@ -6729,6 +7050,14 @@ export function staleNodeNote(execPath = process.execPath, exists = existsSync) 
 export async function doctor() {
   const checks = [];
   const add = (ok, label, detail, fix) => checks.push({ ok, label, detail, fix: ok ? null : fix });
+  // Daylight: who gets Automation, Accessibility and Screen Recording. When an app started this server (the
+  // terminal, editor or agent app your MCP client runs in), macOS checks them for that app, not for
+  // daylight-helper or osascript below it. Under launchd (a LaunchAgent daemon has ppid 1) they go to node,
+  // whose path a Homebrew node upgrade changes, so the grant has to follow the new binary; which process macOS
+  // checks there for the helper's own work was never verified, so a check that still fails names the helper too.
+  const grantee = process.ppid !== 1 ? "the app your MCP client runs in (Terminal, your editor or the agent app), not daylight-helper"
+    : (staleNodeNote() ? "the node this server runs on after a restart (see the warning above)" : `node at ${process.execPath} (this server runs under launchd)`) +
+      `; if this check still fails after that, daylight-helper at ${join(__dirname, "daylight-helper")} too`;
 
   // 1. Safari running
   let safariUp = false;
@@ -6751,7 +7080,7 @@ export async function doctor() {
     else aeDetail = m.slice(0, 80);
   }
   add(aeOk, "Apple Events / Automation", aeDetail,
-    "System Settings > Privacy & Security > Automation → enable Safari for your terminal/host app; and Safari > Settings > Developer > Allow JavaScript from Apple Events.");
+    `System Settings > Privacy & Security > Automation → enable Safari for ${grantee}; and Safari > Settings > Developer > Allow JavaScript from Apple Events.`);
 
   // 3-5. Native helper daemon + Accessibility + Screen Recording (one preflight round-trip)
   let pf = null, pfErr = "";
@@ -6763,32 +7092,30 @@ export async function doctor() {
   if (!pf) {
     try { pf = await _helperPreflight(8000); pfErr = ""; } catch (e) { pfErr = e.message || String(e); }
   }
-  add(!!pf, "Native helper daemon", pf ? "safari-helper responding" : `not responding: ${pfErr}`,
-    "It auto-restarts; if this persists, reinstall safari-mcp.");
+  add(!!pf, "Native helper daemon", pf ? "daylight-helper responding" : `not responding: ${pfErr}`,
+    "It auto-restarts; if this persists, reinstall daylight-mcp.");
   add(!!pf && pf.accessibility === true, "Accessibility (native clicks)",
     pf ? (pf.accessibility ? "CGEvent posting permitted" : "NOT permitted — native clicks silently no-op (the #29 root cause)") : "unknown (helper not responding)",
-    "System Settings > Privacy & Security > Accessibility (named \"Device Control and Data Access\" on macOS 27) → enable safari-helper, then retry.");
-  // macOS attributes the capture to whoever launched this process: the terminal/IDE for a
-  // stdio server, but node itself under launchd (a LaunchAgent daemon has ppid 1) — and a
-  // Homebrew node upgrade changes that path, so the grant has to follow the new binary.
+    `System Settings > Privacy & Security > Accessibility (named "Device Control and Data Access" on macOS 27) → enable ${grantee}, then retry.`);
   add(!!pf && pf.screenRecording === true, "Screen Recording (screenshots)",
-    pf ? (pf.screenRecording ? "permitted" : "NOT permitted — screenshots taken through AppleScript and safari_save_pdf fail (extension screenshots don't need it)") : "unknown (helper not responding)",
-    `System Settings > Privacy & Security > Screen & System Audio Recording → enable ${process.ppid !== 1 ? "the terminal/IDE that launched this server" : staleNodeNote() ? "the node this server runs on after a restart (see the warning above)" : `node at ${process.execPath} (this server runs under launchd)`}.`);
+    pf ? (pf.screenRecording ? "permitted" : "NOT permitted — safari_screenshot, safari_screenshot_element and safari_save_pdf fail") : "unknown (helper not responding)",
+    `System Settings > Privacy & Security > Screen & System Audio Recording → enable ${grantee}.`);
 
-  // 6. Helper codesign identity — a stale/ad-hoc id breaks the Accessibility grant on reinstall
+  // 6. Helper codesign identity: the binary as shipped (scripts/build-helper.sh). It decides no permission
+  // (see grantee), but another identifier means a rebuild that skipped the script.
   let idOk = false, idDetail = "";
-  const helperPath = join(__dirname, "safari-helper");
+  const helperPath = join(__dirname, "daylight-helper");
   try {
     const res = await execFileAsync("codesign", ["-d", "--verbose=2", helperPath], { timeout: 4000 })
       .catch((e) => ({ stdout: "", stderr: e.stderr || "" }));
     const text = (res.stdout || "") + (res.stderr || "");
     const m = /Identifier=(.+)/.exec(text);
     const id = m ? m[1].trim() : "(unknown)";
-    idOk = id === "com.achiya-automation.safari-mcp";
-    idDetail = idOk ? `stable identifier: ${id}` : `unstable identifier "${id}" — Accessibility grant won't persist across reinstalls`;
+    idOk = id === "daylight-mcp.helper";
+    idDetail = idOk ? `identifier ${id}, as shipped` : `identifier "${id}", not daylight-mcp.helper: a build that did not go through scripts/build-helper.sh (macOS asks the app above the helper for permissions, so this alone breaks none)`;
   } catch (e) { idDetail = "could not read codesign identity: " + (e.message || "").slice(0, 60); }
   add(idOk, "Helper codesign identity", idDetail,
-    `Re-sign: codesign -s - -f --identifier com.achiya-automation.safari-mcp --entitlements safari-helper.entitlements "${helperPath}"`);
+    `Rebuild it with scripts/build-helper.sh (universal, macOS 13+), or re-sign: codesign -s - -f --identifier daylight-mcp.helper --entitlements daylight-helper.entitlements "${helperPath}"`);
 
   // macOS version — the single most relevant fact for #29-class "native clicks silently fail"
   // reports. Best-effort: sw_vers is macOS-only and absent in sandboxes/CI, so never block doctor.
@@ -6799,7 +7126,7 @@ export async function doctor() {
   } catch { /* sw_vers unavailable — skip the line, the permission checks still stand */ }
 
   const passed = checks.filter((c) => c.ok).length;
-  const lines = [`Safari MCP doctor — ${passed}/${checks.length} checks passed`, ""];
+  const lines = [`Daylight doctor — ${passed}/${checks.length} checks passed`, ""];
   if (osLine) lines.push(osLine, "");
   const nodeNote = staleNodeNote();
   if (nodeNote) lines.push(nodeNote, "");
@@ -6858,7 +7185,7 @@ export async function scrollToElement({ selector, text, block = "center", timeou
   if (selector) {
     const sel = escJsSingleQuote(selector);
     return runJS(
-      `(function(){var el=document.querySelector('${sel}');if(!el)return 'Element not found: ${sel}';el.scrollIntoView({behavior:'smooth',block:'${block}'});var r=el.getBoundingClientRect();return 'Scrolled to: '+el.tagName+' at y='+Math.round(r.y);})()`
+      `(function(){var el=(window.mcpQueryVisible?window.mcpQueryVisible('${sel}'):document.querySelector('${sel}'));if(!el)return 'Element not found: ${sel}';el.scrollIntoView({behavior:'smooth',block:'${block}'});var r=el.getBoundingClientRect();return 'Scrolled to: '+el.tagName+' at y='+Math.round(r.y);})()`
     );
   }
   if (text) {
@@ -6937,7 +7264,7 @@ export async function clickAndWait({ selector, text, waitFor: waitSelector, time
     tab,
     `(function(){
       var el;
-      ${safeSel ? `el = document.querySelector('${safeSel}');` : ""}
+      ${safeSel ? `el = (window.mcpQueryVisible?window.mcpQueryVisible('${safeSel}'):document.querySelector('${safeSel}'));` : ""}
       ${safeText && !safeSel ? `
         el = [...document.querySelectorAll('a,button,[role=button],label,[onclick]')].find(function(e){return e.textContent.trim().includes('${safeText}');});
         if(!el) el = [...document.querySelectorAll('*')].filter(function(e){var r=e.getBoundingClientRect();return r.width>0&&r.height>0&&e.textContent.trim().includes('${safeText}');}).sort(function(a,b){return a.textContent.length-b.textContent.length;})[0];
@@ -6984,13 +7311,16 @@ export async function fillAndSubmit({ fields, submitSelector }) {
   if (submitSelector) {
     const sel = escJsSingleQuote(submitSelector);
     await _inTab(tab,
-      `(function(){var el=document.querySelector('${sel}');if(el)el.click();})()`,
+      `(function(){var el=(window.mcpQueryVisible?window.mcpQueryVisible('${sel}'):document.querySelector('${sel}'));if(el)el.click();})()`,
       { markerOnly: true, timeout: 15000 }
     );
   } else {
     // Auto-find and click submit button
+    // Daylight: the submit button of the form just filled (its first one), not the page's first: a header
+    // search form above a login form got the click.
+    const last = escJsSingleQuote(String((fields[fields.length - 1] || {}).selector || ""));
     await _inTab(tab,
-      `(function(){var btn=document.querySelector('[type=submit],button:not([type])');if(btn)btn.click();})()`,
+      `(function(){var f=null;try{var fe=window.mcpQueryVisible?window.mcpQueryVisible('${last}'):document.querySelector('${last}');f=fe&&fe.form;}catch(e){}var btn=(f&&f.querySelector('button:not([type]),button[type=submit],input[type=submit],input[type=image]'))||document.querySelector('[type=submit],button:not([type])');if(btn)btn.click();})()`,
       { markerOnly: true, timeout: 15000 }
     );
   }

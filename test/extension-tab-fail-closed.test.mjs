@@ -30,7 +30,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { answerMarkerScan, isMarkerScan } from "./fake-safari-scripts.mjs";
 
-// ownership-state.js persists to ~/.safari-mcp — point HOME at a throwaway dir first.
+// ownership-state.js persists to ~/.daylight-mcp — point HOME at a throwaway dir first.
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-failclosed-"));
 process.env.HOME = tmpHome;
 const own = await import("../ownership-state.js");
@@ -133,6 +133,8 @@ const safariParts = [
   between(safariSource, "function _assertNotFallingBackToUserTab(", "\n// ========== TAB IDENTITY MARKER"),
   between(safariSource, "export function getActiveTabIndex()", "\n// ========== FAST OSASCRIPT"),
   between(safariSource, "function _tabIdentityGuard(", "\n// Run large JavaScript via temp file"),
+  // Daylight: runJS prefixes its page scripts with the stale-script guard
+  between(safariSource, "const _STALE_SENTINEL", "\nfunction _tabUnprovenError("),
 ].join("\n");
 const safariExports = [...safariParts.matchAll(/^export (?:async )?function (\w+)/gm)].map((m) => m[1]);
 

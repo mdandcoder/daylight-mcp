@@ -4,6 +4,7 @@
 // 2. AppleScript + Swift daemon (~5ms, keeps logins) — always available
 //
 // Extension transport: HTTP polling (Safari — WebSocket blocked by Apple)
+// Daylight: engine 1 is off (see _BRIDGE_OFF), so every page action takes engine 2, behind the overlay.
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -11,6 +12,7 @@ import { startTransport } from "./transport.js";
 import { currentSessionId } from "./session-context.js";
 import { z } from "zod";
 import * as safari from "./safari.js";
+import { install as installVisualCursor } from "./visual-cursor.mjs"; // Daylight: the visible agent overlay
 import { textResult, jsonResult, imageResult, errorResult, evalResult } from "./response.js";
 import {
   OWNERSHIP_DIR, BLANK_TAB_SENTINEL,
@@ -51,6 +53,15 @@ ignoreTypeOfServiceEinval(Socket.prototype);
 
 const MAX_BODY_SIZE = 10 * 1024 * 1024; // 10 MB cap on POST body — prevents DoS
 
+// Daylight: the extension bridge stays off. The overlay and its Stop reach the page through
+// AppleScript, so a command the Safari extension carried could act where the overlay could not
+// show it or hold it (Apple Events JavaScript off, a tab AppleScript cannot prove), and another
+// process could drive the extension through this one's bridge. Off, nothing listens on the bridge
+// ports, nothing connects, and this process never proxies through another server's bridge: every
+// page action takes the AppleScript / native helper path, behind the overlay. Nor does it create or
+// read the bridge's token files: nothing would ever present them.
+const _BRIDGE_OFF = true;
+
 // Security: local shared-secret for /proxy-command — prevents an unrelated local process
 // (e.g. a malicious npm postinstall) from driving the browser through this bridge.
 // Read/created once with mode 600; all instances share it.
@@ -60,11 +71,11 @@ function _getProxyToken() {
   catch {
     const tok = randomBytes(32).toString("hex");
     try { writeFileSync(PROXY_TOKEN_FILE, tok, { mode: 0o600 }); }
-    catch (err) { console.error(`[Safari MCP] Could not persist proxy token: ${err.message} — secondary instances will get 403 on /proxy-command until the file is writable.`); }
+    catch (err) { console.error(`[Daylight] Could not persist proxy token: ${err.message} — secondary instances will get 403 on /proxy-command until the file is writable.`); }
     return tok;
   }
 }
-const PROXY_TOKEN = _getProxyToken();
+const PROXY_TOKEN = _BRIDGE_OFF ? "" : _getProxyToken();
 
 // The Safari extension bridge uses a separate per-install secret. A locally built
 // extension receives the same value as a private resource at build time; a downloaded
@@ -94,12 +105,13 @@ function _getBridgeToken() {
       const repaired = readFileSync(BRIDGE_TOKEN_FILE, "utf8").trim();
       if (/^[0-9a-f]{64}$/.test(repaired)) return repaired;
     } catch {}
-    throw new Error(`Could not create a valid Safari MCP bridge token: ${err.message}`);
+    throw new Error(`Could not create a valid Daylight bridge token: ${err.message}`);
   }
 }
-const BRIDGE_TOKEN = _getBridgeToken();
+const BRIDGE_TOKEN = _BRIDGE_OFF ? "" : _getBridgeToken();
 const CONTENT_WAKE_LABEL = "safari-mcp-content-wakeup-v1";
-const CONTENT_WAKE_TOKEN = createHmac("sha256", BRIDGE_TOKEN)
+// Off, no token: an HMAC keyed with the empty bridge token would be a valid-looking one anybody can compute.
+const CONTENT_WAKE_TOKEN = _BRIDGE_OFF ? "" : createHmac("sha256", BRIDGE_TOKEN)
   .update(CONTENT_WAKE_LABEL)
   .digest("hex");
 
@@ -108,7 +120,7 @@ const CONTENT_WAKE_TOKEN = createHmac("sha256", BRIDGE_TOKEN)
 // a byte-at-a-time oracle that recovers the whole token over enough local requests.
 // A non-string header (absent, or sent twice so Node yields an array) fails closed.
 function _tokenMatches(given) {
-  if (typeof given !== "string") return false;
+  if (typeof given !== "string" || !PROXY_TOKEN) return false;
   const a = Buffer.from(given, "utf8");
   const b = Buffer.from(PROXY_TOKEN, "utf8");
   return a.length === b.length && timingSafeEqual(a, b);
@@ -251,7 +263,7 @@ async function _evictOldestTab(sessionId) {
     _untrackTab(key);
     open--;
     if (outcome === "closed") {
-      console.error(`[Safari MCP] Tab limit (${MAX_TABS}) reached for this session — closed its oldest tab (${_safeUrlForOutput(info.url)})`);
+      console.error(`[Daylight] Tab limit (${MAX_TABS}) reached for this session — closed its oldest tab (${_safeUrlForOutput(info.url)})`);
       return info;
     }
   }
@@ -272,7 +284,7 @@ async function _closeSessionTabs(sessionId) {
     _untrackTab(tabKey);
     if (outcome === "closed") closed++;
   }
-  if (closed) console.error(`[Safari MCP] Session ${sessionId.slice(0, 8)} ended — closed its ${closed} tab(s)`);
+  if (closed) console.error(`[Daylight] Session ${sessionId.slice(0, 8)} ended — closed its ${closed} tab(s)`);
 }
 
 // What safari_new_tab tells the caller about the tab the cap closed. The receipt is how the
@@ -283,7 +295,7 @@ function _evictionReport(info) {
   const opened = safeUrl === "unknown" ? "" : ` (opened on ${safeUrl})`;
   return {
     evictedTab: { ...(receipt ? { receipt } : {}), ...(opened ? { safeUrl } : {}) },
-    note: `Tab cap ${MAX_TABS}/session reached — your oldest tab${opened} was closed, and its receipt no longer works. Close tabs you are done with (safari_close_tab).`,
+    note: `Tab cap ${MAX_TABS}/session reached — your oldest tab${opened} was closed${_BRIDGE_OFF ? "" : ", and its receipt no longer works"}. Close tabs you are done with (safari_close_tab).`,
   };
 }
 
@@ -320,6 +332,18 @@ function _claimURL(url) {
   if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) _addOwnedURL("https://" + url);
 }
 
+// Daylight: back / forward / reload run in the session's own tab (safari.js checks its marker), but
+// land on a URL the session may never have claimed: it got there by a click or a form. safari.js
+// records that URL as the current one, and every later call was then refused as "not opened by this
+// MCP session". Claim where the tab landed.
+function _claimLandedUrl(result) {
+  try {
+    const p = typeof result === "string" ? JSON.parse(result) : result;
+    if (p && typeof p.url === "string" && /^https?:\/\//i.test(p.url)) _addOwnedURL(p.url);
+  } catch {}
+  return result;
+}
+
 // Open a tab through AppleScript as one of the session's own: its URL claimed, and the tab tracked
 // by the marker safari.newTab() mints for it, so the session's tab cap, shutdown cleanup and the
 // memory sweep count and close it, and a close forgets it. The URL the caller asked for stays the
@@ -354,6 +378,14 @@ async function _openTabViaAppleScript(url) {
 // by receipt whose extension attempt failed fell back to the session's current tab instead,
 // closing it, or claiming a tab with no index at all.
 function _receiptNeedsExtension(tool) {
+  // Daylight: no extension, so no receipt is ever issued or resolved. Say that, and how to go on.
+  if (_BRIDGE_OFF) {
+    return new Error(
+      "Tab safety: Daylight has no tab receipts (they come from the Safari extension, which Daylight keeps off), " +
+      `so a receipt cannot name a tab and no tab was touched. Call ${tool ? `safari_${tool}` : "the tool"} again without ` +
+      "`receipt`: it acts on this session's current tab (pick another of its tabs with safari_switch_tab by index)."
+    );
+  }
   return new Error(
     "Tab safety: this call names its tab by a receipt (the one passed, or the current tab's), and only " +
     "the Safari extension can resolve a receipt. It could not take the call, so AppleScript touched no tab. " +
@@ -368,11 +400,11 @@ async function _cleanupTabs() {
   // AppleScript compatibility backend during process shutdown. Explicit tab
   // closes are ownership-checked by the extension while the session is alive.
   if (process.env.SAFARI_PROFILE) {
-    console.error(`[Safari MCP] Cleanup: leaving ${_openedTabs.size} profile tabs for extension-safe cleanup`);
+    console.error(`[Daylight] Cleanup: leaving ${_openedTabs.size} profile tabs for extension-safe cleanup`);
     _openedTabs.clear();
     return;
   }
-  console.error(`[Safari MCP] Cleanup: closing ${_openedTabs.size} MCP-opened tabs`);
+  console.error(`[Daylight] Cleanup: closing ${_openedTabs.size} MCP-opened tabs`);
   // Find each tab by its identity marker in the script that closes it — indices shift after
   // every closure, and the marker is the only coordinate that survives navigation. closeTab()
   // with no index would close only this session's active tab (#68).
@@ -465,7 +497,7 @@ function _startMemoryMonitor() {
       // Warning threshold — log only (once per 5 min)
       if (webkitMB > WEBKIT_WARNING_THRESHOLD_MB && webkitMB <= WEBKIT_MEMORY_LIMIT_MB) {
         if (Date.now() - _lastMemoryWarningTime > 300000) {
-          console.error(`[Safari MCP] ⚠️ WebKit memory warning: ${Math.round(webkitMB)}MB (threshold: ${WEBKIT_WARNING_THRESHOLD_MB}MB, limit: ${WEBKIT_MEMORY_LIMIT_MB}MB) — ${_openedTabs.size} MCP tabs open`);
+          console.error(`[Daylight] ⚠️ WebKit memory warning: ${Math.round(webkitMB)}MB (threshold: ${WEBKIT_WARNING_THRESHOLD_MB}MB, limit: ${WEBKIT_MEMORY_LIMIT_MB}MB) — ${_openedTabs.size} MCP tabs open`);
           _lastMemoryWarningTime = Date.now();
         }
       }
@@ -477,7 +509,7 @@ function _startMemoryMonitor() {
       if (webkitMB > WEBKIT_MEMORY_LIMIT_MB && _openedTabs.size > 1) {
         if (!_tryAcquireMemoryLock()) return; // another instance is already recovering memory
         try {
-          console.error(`[Safari MCP] 🔴 WebKit over limit: ${Math.round(webkitMB)}MB — closing oldest MCP tabs`);
+          console.error(`[Daylight] 🔴 WebKit over limit: ${Math.round(webkitMB)}MB — closing oldest MCP tabs`);
           await _closeOldestMCPTab();
           // If still over limit and have more tabs, close another
           if (_openedTabs.size > 1) {
@@ -516,13 +548,13 @@ for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) {
     // launchd KeepAlive restarts it — which silently drops each client's tab ownership
     // mid-task. Name the signal so the cause of a restart is visible in the log
     // instead of appearing as a bare "Cleanup:" line.
-    console.error(`[Safari MCP] Shutdown on ${sig} (ppid=${process.ppid}, uptime=${Math.round(process.uptime())}s)`);
+    console.error(`[Daylight] Shutdown on ${sig} (ppid=${process.ppid}, uptime=${Math.round(process.uptime())}s)`);
     _shutdown();
   });
 }
 process.on("exit", () => {
   if (_openedTabs.size > 0) {
-    console.error(`[Safari MCP] Exit: ${_openedTabs.size} tabs were tracked for cleanup`);
+    console.error(`[Daylight] Exit: ${_openedTabs.size} tabs were tracked for cleanup`);
   }
 });
 
@@ -532,6 +564,13 @@ process.on("exit", () => {
 // Once profile verification succeeds, the extension is both profile-pinned and the only
 // backend that still works when macOS temporarily denies Apple Events (-1743).
 const _preferAppleScript = !!process.env.SAFARI_PROFILE;
+// Daylight: a named profile is driven only through its verified extension worker, and Daylight keeps
+// the extension bridge off (see _BRIDGE_OFF), so every call would wait for a worker that never comes.
+// Refuse at startup rather than act in a window the user did not name.
+if (process.env.SAFARI_PROFILE) {
+  console.error("[Daylight] SAFARI_PROFILE is not supported: a named Safari profile is driven only through the Safari extension, which Daylight does not use. Unset it; Daylight then opens its own tabs in the front Safari window.");
+  process.exit(1);
+}
 let _profileExtensionVerified = !process.env.SAFARI_PROFILE;
 // A same-version .appex replacement leaves Safari running the OLD service worker,
 // which this server refuses by design (see EXTENSION_BRIDGE_PROTOCOL). The refusal is
@@ -555,7 +594,7 @@ function _noteUnverifiedWorker(workerId) {
   // "<profile> — <title>" (fixed in extension 2.10.24) — and nothing here said which
   // workers the counted ones were. Print the ledger instead of one theory.
   console.error(
-    `[Safari MCP] ⚠️ ${_unverifiedWorkerIds.size} extension workers connected but none proved profile ` +
+    `[Daylight] ⚠️ ${_unverifiedWorkerIds.size} extension workers connected but none proved profile ` +
     `"${process.env.SAFARI_PROFILE}". Safari runs one worker per profile and each one tries this port. ` +
     `Run safari_doctor: it lists these workers plus what every profile's extension storage holds ` +
     `(identity, heartbeat, badge). A stored identity that still carries a window-title suffix under an ` +
@@ -570,16 +609,17 @@ function _noteUnverifiedWorker(workerId) {
 // or "error:<message>". Repeats of the same verdict only refresh the ledger timestamp.
 function _logProfileVerdict(workerId, verdict) {
   if (!ledgerNoteVerdict(_workerLedger, workerId, verdict)) return;
-  console.error(`[Safari MCP] Profile probe from worker ${workerId.slice(0, 8)} for "${process.env.SAFARI_PROFILE}": ${verdict}`);
+  console.error(`[Daylight] Profile probe from worker ${workerId.slice(0, 8)} for "${process.env.SAFARI_PROFILE}": ${verdict}`);
 }
 
 // What safari_doctor appends about the bridge: this host's role, the lease holder, the
 // workers seen, and what each profile's extension storage holds (read-only sqlite).
 async function _extensionBridgeReport() {
   const lines = ["", "🔌 Extension bridge"];
+  if (_BRIDGE_OFF) return [...lines, "   off in Daylight: every page action goes through AppleScript and the native helper, behind the overlay"];
   const profile = process.env.SAFARI_PROFILE || "";
   if (!_isExtensionHost) {
-    lines.push(`   this process is not the extension host (another safari-mcp owns port ${HTTP_PORT}); ask it, or run safari_doctor through the daemon`);
+    lines.push(`   this process is not the extension host (another server owns port ${HTTP_PORT}); ask it, or run safari_doctor through the daemon`);
     return lines;
   }
   const pollAge = _extensionLastPollTime ? `${Math.max(0, Math.round((Date.now() - _extensionLastPollTime) / 1000))}s ago` : "never";
@@ -612,6 +652,7 @@ async function _extensionBridgeReport() {
 // can create a background window through browser.windows.create() when the last
 // profile window was closed, so no AppleScript/UI-scripting recovery is needed.
 async function _waitForVerifiedProfileExtension(timeoutMs) {
+  if (_BRIDGE_OFF) return false; // Daylight: no worker ever connects, so waiting only stalls the call
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (_extensionConnected && _profileExtensionVerified) return true;
@@ -686,7 +727,7 @@ function _noteHomeContext(build, origin) {
 }
 function _pinHomeContext(build, origin) {
   if (!build || !origin || origin === "none") return;
-  if (origin !== _homeOrigin) console.error(`[Safari MCP] home context: ${_homeOrigin || "none"} -> ${origin}`);
+  if (origin !== _homeOrigin) console.error(`[Daylight] home context: ${_homeOrigin || "none"} -> ${origin}`);
   _homeOrigin = origin;
   _homeOriginSeenAt = Date.now();
 }
@@ -696,14 +737,14 @@ function _logContextRefused(workerId, origin) {
   if (now - (_contextRefusedLoggedAt.get(origin) || 0) < 5 * 60_000) return;
   if (_contextRefusedLoggedAt.size >= 64) _contextRefusedLoggedAt.clear();
   _contextRefusedLoggedAt.set(origin, now);
-  console.error(`[Safari MCP] lease: worker ${workerId.slice(0, 8)} of context ${origin} waits, context ${_homeOrigin} leads`);
+  console.error(`[Daylight] lease: worker ${workerId.slice(0, 8)} of context ${origin} waits, context ${_homeOrigin} leads`);
 }
 function _extensionOriginId(origin) {
   return typeof origin === "string" && origin ? createHash("sha256").update(origin).digest("hex").slice(0, 6) : "none";
 }
 function _logLeaseChange(fromWorkerId, toWorkerId, toBuild, toOrigin) {
   const from = fromWorkerId ? `${fromWorkerId.slice(0, 8)} (${_activeHttpWorkerBuild || "no build"}, origin ${_activeHttpWorkerOrigin || "?"})` : "nobody";
-  console.error(`[Safari MCP] lease: ${from} -> ${toWorkerId.slice(0, 8)} (${toBuild || "no build"}, origin ${toOrigin || "?"})`);
+  console.error(`[Daylight] lease: ${from} -> ${toWorkerId.slice(0, 8)} (${toBuild || "no build"}, origin ${toOrigin || "?"})`);
 }
 
 // When no current context is around, a lease holder that announced no build is reloaded
@@ -726,7 +767,7 @@ async function _reloadStaleWorker(workerId) {
   if (!verdict.reload) return;
   _staleReloadInFlight = true;
   _staleWorkerPolicy.commit();
-  console.error(`[Safari MCP] worker ${workerId.slice(0, 8)} announced no extension build (a context Safari kept from an older app); reloading it`);
+  console.error(`[Daylight] worker ${workerId.slice(0, 8)} announced no extension build (a context Safari kept from an older app); reloading it`);
   // The reload needs the same handoff as safari_reload_extension (see /proxy-command): it is
   // what lets the replacement worker take the lease from this one.
   let handoff = null;
@@ -735,7 +776,7 @@ async function _reloadStaleWorker(workerId) {
     await sendToExtension("reload_extension", { reloadHandoff: handoff.token }, 30000);
   } catch (error) {
     if (handoff) _cancelReloadHttpWorkerHandoff(handoff);
-    console.error(`[Safari MCP] reloading worker ${workerId.slice(0, 8)} failed: ${error.message}`);
+    console.error(`[Daylight] reloading worker ${workerId.slice(0, 8)} failed: ${error.message}`);
   } finally {
     _staleReloadInFlight = false;
   }
@@ -945,7 +986,7 @@ function _dequeueHttpCommand(workerId) {
 
 // ========== WEBSOCKET SERVER (for Chrome extensions / direct WebSocket) ==========
 let wss;
-try {
+if (!_BRIDGE_OFF) try {
   wss = new WebSocketServer({
     host: "127.0.0.1",
     port: WS_PORT,
@@ -955,18 +996,18 @@ try {
     _extensionWs = ws;
     _extensionConnected = true;
     _extensionConnectionGeneration += 1;
-    console.error(`[Safari MCP] Extension connected via WebSocket`);
+    console.error(`[Daylight] Extension connected via WebSocket`);
     _setupExtensionListener(ws);
     ws.on("close", () => {
       _extensionConnected = false;
       _extensionWs = null;
       _drainOnDisconnect("WebSocket close");
-      console.error("[Safari MCP] Extension disconnected (WebSocket)");
+      console.error("[Daylight] Extension disconnected (WebSocket)");
     });
   });
   wss.on("error", (err) => {
     if (err.code === "EADDRINUSE") {
-      console.error(`[Safari MCP] WebSocket port ${WS_PORT} in use — WebSocket disabled`);
+      console.error(`[Daylight] WebSocket port ${WS_PORT} in use — WebSocket disabled`);
     }
   });
 } catch {}
@@ -1155,7 +1196,7 @@ try {
           missing: [401, { error: "No pairing code is waiting. Run npx safari-mcp pair first." }],
           expired: [410, { error: "That pairing code has expired. Run npx safari-mcp pair for a new one." }],
         }[verdict];
-        if (verdict === "ok") console.error("[Safari MCP] A Safari extension paired with this bridge.");
+        if (verdict === "ok") console.error("[Daylight] A Safari extension paired with this bridge.");
         res.writeHead(reply[0], { "Content-Type": "application/json", "Cache-Control": "no-store" });
         res.end(JSON.stringify(reply[1]));
       });
@@ -1181,7 +1222,7 @@ try {
       if (!_rejectedWorkerIdsLogged.has(rejectedId)) {
         _rejectedWorkerIdsLogged.add(rejectedId);
         console.error(
-          `[Safari MCP] ⚠️ Extension worker ${rejectedId.slice(0, 8)} rejected (401) on ${req.method} ${req.url.split("?")[0]}: ` +
+          `[Daylight] ⚠️ Extension worker ${rejectedId.slice(0, 8)} rejected (401) on ${req.method} ${req.url.split("?")[0]}: ` +
           `its bridge token does not match ~/.safari-mcp-bridge-token as this host read it — a worker started ` +
           `before the app was rebuilt, two checkouts with different tokens, or a pairing older than the token file. ` +
           `Pair again (npx safari-mcp pair) or relaunch Safari (or reinstall the app).`
@@ -1216,7 +1257,7 @@ try {
       _reloadStaleWorker(pollingWorkerId);
       if (!_extensionConnected) {
         _extensionConnected = true;
-        console.error("[Safari MCP] Extension reconnected via poll");
+        console.error("[Daylight] Extension reconnected via poll");
       }
       const queuedCommand = _dequeueHttpCommand(pollingWorkerId);
       if (queuedCommand) {
@@ -1309,7 +1350,7 @@ try {
         if (!_rejectedWorkerIdsLogged.has(workerId)) {
           _rejectedWorkerIdsLogged.add(workerId);
           console.error(
-            `[Safari MCP] ⚠️ Extension worker ${workerId.slice(0, 8)} rejected (426 upgrade_required): it announced ` +
+            `[Daylight] ⚠️ Extension worker ${workerId.slice(0, 8)} rejected (426 upgrade_required): it announced ` +
             `verifier="${rejected.verifier}" protocol="${rejected.protocol}", this host requires existing-tab-v1 / ` +
             `${EXTENSION_BRIDGE_PROTOCOL}. Safari is still running a worker from an older build in one of its ` +
             `profiles — disable and re-enable the extension there, or relaunch Safari.`
@@ -1355,7 +1396,7 @@ try {
         }
         if (!_extensionConnected) {
           _extensionConnected = true;
-          console.error("[Safari MCP] Extension connected via HTTP polling");
+          console.error("[Daylight] Extension connected via HTTP polling");
         }
         _scheduleKeepaliveTab();
       }
@@ -1427,7 +1468,7 @@ try {
       if (workerChanged) _extensionConnectionGeneration += 1;
       if (!_extensionConnected) {
         _extensionConnected = true;
-        console.error(`[Safari MCP] Extension connected and profile-verified via HTTP polling (worker ${workerId.slice(0, 8)})`);
+        console.error(`[Daylight] Extension connected and profile-verified via HTTP polling (worker ${workerId.slice(0, 8)})`);
       }
       _extensionLastPollTime = Date.now();
       _scheduleKeepaliveTab();
@@ -1590,13 +1631,13 @@ try {
   httpServer.on("listening", () => {
     binding = false;
     _isExtensionHost = true;
-    console.error(`[Safari MCP] HTTP server listening on port ${HTTP_PORT} (extension host)`);
+    console.error(`[Daylight] HTTP server listening on port ${HTTP_PORT} (extension host)`);
   });
   httpServer.on("error", (err) => {
     binding = false;
     if (err.code === "EADDRINUSE" && !proxying) {
       proxying = true;
-      console.error(`[Safari MCP] HTTP port ${HTTP_PORT} in use — will proxy commands to primary instance`);
+      console.error(`[Daylight] HTTP port ${HTTP_PORT} in use — will proxy commands to primary instance`);
       _isExtensionHost = false;
       // Check if primary instance has extension connected
       _checkPrimaryExtension();
@@ -1605,7 +1646,7 @@ try {
   // Callable again after a failed bind; the guard keeps a second call from throwing
   // ERR_SERVER_ALREADY_LISTEN while a bind is still in flight.
   _listenAsExtensionHost = () => {
-    if (binding || httpServer.listening) return;
+    if (_BRIDGE_OFF || binding || httpServer.listening) return;
     binding = true;
     httpServer.listen(HTTP_PORT, "127.0.0.1");
   };
@@ -1619,8 +1660,8 @@ let _primaryHasExtension = false;
 
 // Delayed check: if after 2 seconds we're not the host, try proxy mode
 setTimeout(() => {
-  if (!_isExtensionHost && !_primaryHasExtension) {
-    console.error("[Safari MCP] Not extension host after startup — checking for primary instance");
+  if (!_BRIDGE_OFF && !_isExtensionHost && !_primaryHasExtension) {
+    console.error("[Daylight] Not extension host after startup — checking for primary instance");
     _checkPrimaryExtension();
   }
 }, 2000);
@@ -1639,7 +1680,7 @@ async function _checkPrimaryExtension() {
       if (_primaryHasExtension) {
         _extensionConnected = true; // Enable extension path in extensionOrFallback
         _profileExtensionVerified = true;
-        console.error(`[Safari MCP] Primary instance has extension — proxy mode enabled`);
+        console.error(`[Daylight] Primary instance has extension — proxy mode enabled`);
       } else {
         _extensionConnected = false;
         if (process.env.SAFARI_PROFILE) _profileExtensionVerified = false;
@@ -1718,7 +1759,7 @@ const _staleHttpTimer = setInterval(() => {
       _reloadHttpWorkerHandoff = null;
       _wakeHttpPolls();
       _drainOnDisconnect("HTTP poll timeout");
-      console.error("[Safari MCP] Extension disconnected (HTTP poll timeout)");
+      console.error("[Daylight] Extension disconnected (HTTP poll timeout)");
     }
   }
 }, 5000);
@@ -1736,7 +1777,7 @@ function _dropWedgedHttpWorker(reason) {
   _reloadHttpWorkerHandoff = null;
   _wakeHttpPolls();
   _drainOnDisconnect(`wedged worker: ${reason}`);
-  console.error(`[Safari MCP] Extension worker dropped as wedged (${reason})`);
+  console.error(`[Daylight] Extension worker dropped as wedged (${reason})`);
 }
 
 // Drain pending requests and command queue on disconnect — allows fast fallback to AppleScript
@@ -1767,7 +1808,7 @@ function _handleExtensionResponse(msg, respondingWorkerId = "") {
   if (msg.type === "connected") {
     if (!_extensionConnected) {
       _extensionConnected = true;
-      console.error("[Safari MCP] Extension connected");
+      console.error("[Daylight] Extension connected");
     }
     return true;
   }
@@ -1816,7 +1857,7 @@ function _chipTemp() {
 
 async function _thermalGate(type) {
   if (!_THERMAL_FILE || _THERMAL_FREE.has(type) || _chipTemp() < _THERMAL_MAX) return;
-  console.error(`[Safari MCP] chip at ${Math.round(_chipTemp())}°C — holding "${type}" up to ${_THERMAL_WAIT_MS / 1000}s so the Mac can cool`);
+  console.error(`[Daylight] chip at ${Math.round(_chipTemp())}°C — holding "${type}" up to ${_THERMAL_WAIT_MS / 1000}s so the Mac can cool`);
   const until = Date.now() + _THERMAL_WAIT_MS;
   while (Date.now() < until && _chipTemp() >= _THERMAL_MAX - 2) {
     await new Promise((r) => setTimeout(r, 1000));
@@ -1948,9 +1989,9 @@ async function _ensureKeepaliveTab() {
     if (!list.length) return;
     if (list.some((t) => String(t?.safeUrl || t?.url || "").startsWith(KEEPALIVE_URL))) return;
     await sendToExtension("new_tab", { url: KEEPALIVE_URL, sessionId: KEEPALIVE_SESSION }, 45000);
-    console.error(`[Safari MCP] keepalive tab opened (${KEEPALIVE_URL})`);
+    console.error(`[Daylight] keepalive tab opened (${KEEPALIVE_URL})`);
   } catch (err) {
-    console.error(`[Safari MCP] keepalive tab check skipped: ${err.message}`);
+    console.error(`[Daylight] keepalive tab check skipped: ${err.message}`);
   } finally {
     _keepaliveBusy = false;
   }
@@ -2039,7 +2080,7 @@ async function _downscaleJpeg(base64, maxWidth) {
     ));
     return readFileSync(`${stem}-small.jpg`).toString("base64");
   } catch (err) {
-    console.error(`[Safari MCP] screenshot downscale skipped: ${err.message}`);
+    console.error(`[Daylight] screenshot downscale skipped: ${err.message}`);
     return base64;
   } finally {
     for (const f of [`${stem}.jpg`, `${stem}-small.jpg`]) { try { unlinkSync(f); } catch { /* not written */ } }
@@ -2115,6 +2156,9 @@ function _receiptToken(value) {
 function _explicitReceipt(args) {
   const token = _receiptToken(args?.receipt || "");
   if (!token) return {};
+  // Daylight: nothing can resolve a receipt. Adopting it cleared the session's tab marker (below), and
+  // every later call of the session then failed; refuse this call instead and leave the state alone.
+  if (_BRIDGE_OFF) throw _receiptNeedsExtension();
   // A receipt that names another tab makes that tab the current one, so safari.js has to follow.
   // Otherwise its AppleScript fallback ran in the tab the session had before, or, for a session
   // re-initialised after a reconnect (no tab of its own yet), in the front document: the tab the
@@ -2176,6 +2220,8 @@ function _sanitizeTabResult(value) {
   return {
     ...(normalized.index !== undefined ? { index: normalized.index } : {}),
     ...(normalized.tabIndex !== undefined ? { tabIndex: normalized.tabIndex } : {}),
+    // Daylight: the window an AppleScript tab was opened in, which the overlay selects it in (safari.showSessionTab).
+    ...(Number.isInteger(normalized.windowId) && normalized.windowId > 0 ? { windowId: normalized.windowId } : {}),
     // ponytail: list_tabs echoes every tab of the window; empty titles, "active:false" and
     // 200-char titles were roughly a third of its bytes (p90 5KB, max 30KB per call).
     ...(normalized.title ? { title: String(normalized.title).slice(0, 80) } : {}),
@@ -2563,7 +2609,7 @@ function _assertTabOwnership(opType, extensionPayload = {}) {
   // marker wherever it navigates, and another tab on the same URL does not carry it.
   if (opType === "close_tab" && safari.isActiveTabAdopted()) {
     const msg = `⚠️ Tab safety: refusing "close_tab" — this tab was adopted from you via SAFARI_MCP_ALLOW_USER_TABS, not opened by this MCP session. Close it yourself, or open your own tab with safari_new_tab.`;
-    console.error(`[Safari MCP] ${msg}`);
+    console.error(`[Daylight] ${msg}`);
     throw new Error(msg);
   }
   // In a named profile the extension is the authority. A bearer receipt may be
@@ -2579,7 +2625,7 @@ function _assertTabOwnership(opType, extensionPayload = {}) {
   const currentUrl = safari.getActiveTabURL();
   // An adopted tab (#92) is the session's target even though the session opened nothing.
   if (safari.isActiveTabAdopted()) {
-    console.error(`[Safari MCP] "${opType}" on ${_safeUrlForOutput(currentUrl)} (user tab, opted-in)`);
+    console.error(`[Daylight] "${opType}" on ${_safeUrlForOutput(currentUrl)} (user tab, opted-in)`);
     return;
   }
   // Asked of THIS session: whether it opened, claimed or adopted a tab (safari.js records that per
@@ -2590,15 +2636,16 @@ function _assertTabOwnership(opType, extensionPayload = {}) {
   // session's tabs in this process, and through owned-tabs.json every process's, so a tab opened
   // anywhere on the machine let a session that had none write, into the user's tab.
   if (!_receiptToken(extensionPayload.receipt) && !safari.hasOwnedTab()) {
-    const msg = `⚠️ Tab safety: refusing "${opType}" — this MCP session has no tab of its own, so it would act on the tab in front, which is the user's. Open one with safari_new_tab, or pass the receipt of a tab you opened, with the call or to safari_switch_tab (a receipt survives reconnects and restarts).`;
-    console.error(`[Safari MCP] ${msg}`);
+    // Daylight: no receipts (the extension is off), so opening a tab is the only way on.
+    const msg = `⚠️ Tab safety: refusing "${opType}" — this MCP session has no tab of its own, so it would act on the tab in front, which is the user's. Open one with safari_new_tab${_BRIDGE_OFF ? "" : ", or pass the receipt of a tab you opened, with the call or to safari_switch_tab (a receipt survives reconnects and restarts)"}.`;
+    console.error(`[Daylight] ${msg}`);
     throw new Error(msg);
   }
   // A blank tab has no URL to own; the current tab of a session that has one is its own.
   const blank = currentUrl === 'about:blank' || currentUrl === 'missing value';
   if (currentUrl && !blank && !_isURLOwned(currentUrl)) {
     const msg = `⚠️ Tab safety: refusing "${opType}" — current tab (${_safeUrlForOutput(currentUrl)}) was not opened by this MCP session. Use safari_new_tab or safari_switch_tab to target your own tab.`;
-    console.error(`[Safari MCP] ${msg}`);
+    console.error(`[Daylight] ${msg}`);
     throw new Error(msg);
   }
 }
@@ -2692,9 +2739,9 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn) 
         const isElementMiss = typeof result === 'string' && result.startsWith('Element not found');
         const isFailed = result === null || isElementMiss;
         if (isPermissionDenied) {
-          console.error(`[Safari MCP] ${extensionType} permission denied (${Date.now() - t0}ms) — falling back to AppleScript`);
+          console.error(`[Daylight] ${extensionType} permission denied (${Date.now() - t0}ms) — falling back to AppleScript`);
         } else if (hardCspBlock) {
-          console.error(`[Safari MCP] ${extensionType} CSP blocked: ${result?.substring(0, 100)} (${Date.now() - t0}ms) — falling back to AppleScript`);
+          console.error(`[Daylight] ${extensionType} CSP blocked: ${result?.substring(0, 100)} (${Date.now() - t0}ms) — falling back to AppleScript`);
         } else if (isFailed && _nullMeansFailure.has(extensionType)) {
           if (_preferAppleScript && isElementMiss) {
             // In a profile-scoped session AppleScript is intentionally forbidden.  An
@@ -2702,13 +2749,13 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn) 
             // healthy extension, not evidence that its backend disconnected. Preserve
             // the exact result so callers can correct their selector instead of seeing
             // the misleading generic "profile extension unavailable" error.
-            console.error(`[Safari MCP] ${extensionType} semantic miss via extension: ${result} (${Date.now() - t0}ms)`);
+            console.error(`[Daylight] ${extensionType} semantic miss via extension: ${result} (${Date.now() - t0}ms)`);
             usedExtension = true;
           } else {
-            console.error(`[Safari MCP] ${extensionType} extension failed: ${result} (${Date.now() - t0}ms) — falling back to AppleScript`);
+            console.error(`[Daylight] ${extensionType} extension failed: ${result} (${Date.now() - t0}ms) — falling back to AppleScript`);
           }
         } else {
-          console.error(`[Safari MCP] ${extensionType} via extension (${Date.now() - t0}ms)`);
+          console.error(`[Daylight] ${extensionType} via extension (${Date.now() - t0}ms)`);
           usedExtension = true;
         }
       } catch (err) {
@@ -2731,7 +2778,7 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn) 
         if (extensionType === "evaluate" && err?.dispatched !== false && !/evaluate did not start/.test(err.message)) {
           throw new Error(`safari_evaluate: ${err.message} — the script may already have run in the page, so it was not re-run through AppleScript`, { cause: err });
         }
-        console.error(`[Safari MCP] ${extensionType} extension failed: ${err.message} — falling back to AppleScript`);
+        console.error(`[Daylight] ${extensionType} extension failed: ${err.message} — falling back to AppleScript`);
       }
     }
     if (usedExtension) extensionOrFallback.servedAt = Date.now();
@@ -2751,7 +2798,7 @@ async function extensionOrFallback(extensionType, extensionPayload, fallbackFn) 
       }
       const t0 = Date.now();
       result = await fallbackFn();
-      console.error(`[Safari MCP] ${extensionType} via AppleScript (${Date.now() - t0}ms)`);
+      console.error(`[Daylight] ${extensionType} via AppleScript (${Date.now() - t0}ms)`);
       // Both paths are now exhausted. An empty value here means the script never ran,
       // which is byte-identical to a script that legitimately returned nothing — and an
       // agent reads that as "no such element" and keeps building on it. Fail instead.
@@ -2839,23 +2886,25 @@ const _pkgVersion = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.me
 // (correct: one physical Safari window). See docs/http-transport-design.md.
 function buildServer() {
 const server = new McpServer({
-  name: "safari-mcp",
+  name: "daylight-mcp",
   version: _pkgVersion,
-  description: "Safari browser automation - lightweight, keeps logins",
+  description: "Drives your real Safari with a visible agent overlay - keeps logins",
 });
 if (_registeredTools) {
   const register = server.tool.bind(server);
   server.tool = (name, ...rest) => (_registeredTools.has(name) ? register(name, ...rest) : undefined);
 }
+// Daylight: the visible agent overlay (arrow, status pill, Stop / Resume) wraps the tools registered below
+installVisualCursor(server, safari);
 
 // ========== NAVIGATION ==========
 
 server.tool(
   "safari_navigate",
-  "Navigate this session's tab to a URL (pass `receipt` to pin the tab). Waits for the page to load. Returns {title, url} — plus a fresh `receipt` when the origin changed; use that one from then on.",
+  "Navigate this session's tab to a URL. Waits for the page to load. Returns {title, url}.",
   {
     url: z.string().describe("URL to navigate to"),
-    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
   },
   async ({ url, receipt }) => {
     // The profile extension can only issue receipts for http(s) pages: after a trip to
@@ -2882,9 +2931,9 @@ server.tool(
 server.tool(
   "safari_go_back",
   "Go back in browser history",
-  { receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"), },
+  { receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"), },
   async ({ receipt }) => {
-    const result = await extensionOrFallback("go_back", { ..._explicitReceipt({ receipt }) }, () => safari.goBack());
+    const result = _claimLandedUrl(await extensionOrFallback("go_back", { ..._explicitReceipt({ receipt }) }, () => safari.goBack()));
     return { content: [{ type: "text", text: JSON.stringify(result) }] };
   }
 );
@@ -2892,9 +2941,9 @@ server.tool(
 server.tool(
   "safari_go_forward",
   "Go forward in browser history",
-  { receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"), },
+  { receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"), },
   async ({ receipt }) => {
-    const result = await extensionOrFallback("go_forward", { ..._explicitReceipt({ receipt }) }, () => safari.goForward());
+    const result = _claimLandedUrl(await extensionOrFallback("go_forward", { ..._explicitReceipt({ receipt }) }, () => safari.goForward()));
     return { content: [{ type: "text", text: JSON.stringify(result) }] };
   }
 );
@@ -2902,9 +2951,9 @@ server.tool(
 server.tool(
   "safari_reload",
   "Reload the current page",
-  { hard: z.boolean().optional().describe("Hard reload (bypass cache)"), receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"), },
+  { hard: z.boolean().optional().describe("Hard reload (bypass cache)"), receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"), },
   async ({ hard, receipt }) => {
-    const result = await extensionOrFallback("reload", { hard, ..._explicitReceipt({ receipt }) }, () => safari.reload(hard));
+    const result = _claimLandedUrl(await extensionOrFallback("reload", { hard, ..._explicitReceipt({ receipt }) }, () => safari.reload(hard)));
     return { content: [{ type: "text", text: JSON.stringify(result) }] };
   }
 );
@@ -2915,7 +2964,7 @@ server.tool(
   "safari_read_page",
   "Read page text content (title, URL, body text). Use for reading article text or page content. For interacting with elements, prefer safari_snapshot (gives ref IDs). Use selector to read specific element. Use maxLength to limit output.",
   {
-    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
     selector: z.string().optional().describe("CSS selector to read specific element"),
     maxLength: z.coerce.number().optional().describe("Max chars to return (default: 50000)"),
   },
@@ -2948,7 +2997,7 @@ server.tool(
   "PREFERRED way to see page state. Returns accessibility tree with ref IDs for every interactive element. Use refs with click/fill/type instead of CSS selectors. Workflow: snapshot → see refs → click({ref:'0_5'}). PREFER THIS over safari_screenshot (cheaper, structured text vs heavy image) and over safari_read_page (includes interactive refs). Use safari_screenshot only when you need to see visual layout/styling.",
   {
     selector: z.string().optional().describe("CSS selector for subtree (default: full page)"),
-    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
     diff: z.boolean().optional().describe("Return only the lines that changed since this tab's previous snapshot (+ added, with fresh refs; - removed). Much smaller after a click or a fill"),
   },
   async (args) => {
@@ -2970,9 +3019,9 @@ server.tool(
 
 server.tool(
   "safari_navigate_and_read",
-  "Navigate to a URL and return the page content in one step — saves 1 full round-trip vs navigate+read_page. Use instead of safari_navigate + safari_read_page. Like safari_navigate, returns a fresh `receipt` when the origin changed; use that one from then on.",
+  "Navigate to a URL and return the page content in one step — saves 1 full round-trip vs navigate+read_page. Use instead of safari_navigate + safari_read_page.",
   {
-    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
     url: z.string().describe("URL to navigate to"),
     maxLength: z.coerce.number().optional().describe("Max chars to return (default: 50000)"),
     timeout: z.coerce.number().optional().describe("Load timeout in ms (default: 30000)"),
@@ -3000,7 +3049,7 @@ server.tool(
   "safari_click",
   "Click element. Use ref (from snapshot), selector, text, or x/y. Works on React/Airtable/virtual DOM apps via full PointerEvent+MouseEvent sequence + React Fiber fallback. Pure JS — never touches user's mouse. When using ref, always take a FRESH safari_snapshot first — refs expire after each new snapshot.",
   {
-    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
     ref: z.string().optional().describe("Ref ID from safari_snapshot (e.g. '0_5')"),
     selector: z.string().optional().describe("CSS selector"),
     text: z.string().optional().describe("Visible text to find and click"),
@@ -3020,7 +3069,7 @@ server.tool(
   "safari_click_and_read",
   "Click an element then return the updated page — saves 1 full round-trip vs separate click+read_page. Handles both React Router navigation and full page loads.",
   {
-    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
     text: z.string().optional().describe("Visible text of the element to click"),
     selector: z.string().optional().describe("CSS selector"),
     x: z.coerce.number().optional().describe("X coordinate"),
@@ -3058,7 +3107,7 @@ server.tool(
   "safari_double_click",
   "Double-click an element by CSS selector or x/y coordinates (e.g. to select a word in text)",
   {
-    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
     selector: z.string().optional().describe("CSS selector"),
     x: z.coerce.number().optional().describe("X coordinate"),
     y: z.coerce.number().optional().describe("Y coordinate"),
@@ -3076,7 +3125,7 @@ server.tool(
   "safari_right_click",
   "Right-click (context menu) an element by CSS selector or x/y coordinates",
   {
-    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
     selector: z.string().optional().describe("CSS selector"),
     x: z.coerce.number().optional().describe("X coordinate"),
     y: z.coerce.number().optional().describe("Y coordinate"),
@@ -3096,7 +3145,7 @@ server.tool(
   "safari_native_click",
   "Real click performed by WebKit through the macOS accessibility tree — mousedown/mouseup/click arrive with isTrusted: true, so WAF/bot-gated and isTrusted-checking handlers accept it (G2, Cloudflare, Google editors). Runs in the background: Safari is never activated, no window is raised and the mouse does not move. Use when regular safari_click has no effect or is rejected. Use ref (from snapshot), selector, text, or x/y. When using ref, always take a FRESH safari_snapshot first. Needs an unlocked screen.",
   {
-    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
     ref: z.string().optional().describe("Ref ID from safari_snapshot (e.g. '0_5')"),
     selector: z.string().optional().describe("CSS selector"),
     text: z.string().optional().describe("Visible text to find and click"),
@@ -3125,6 +3174,9 @@ server.tool(
 // Resolve THIS session's tab window/index via the extension. Returns null when the
 // extension can't answer (disconnected, AppleScript-only session).
 async function _tabLocusFromExtension() {
+  // Daylight: no extension to ask. Answering at once matters: native_click asks on every call, inside
+  // the overlay's busy window, where the 4 s wait below held Stop and Esc for nothing.
+  if (_BRIDGE_OFF) return null;
   // Wait out a brief extension reconnect rather than silently falling back to the
   // broken postToPid path — that intermittency is exactly what made pinned clicks
   // land only sometimes. Bounded, so a genuinely absent extension still returns fast.
@@ -3144,7 +3196,7 @@ server.tool(
   "safari_native_hover",
   "OS-level mouse hover via macOS CGEvent — moves the real cursor to an element to trigger native :hover / mouseenter handlers. Use for obfuscated UIs where JS-dispatched mouseenter isn't enough, like Discord server sidebars (tooltips only appear on real hover) or portal-rendered tooltips. After hover, call safari_wait_for or safari_evaluate to read the tooltip. Dwells for dwellMs to let tooltips render, then restores the original cursor position by default. Requires Safari window to be visible.",
   {
-    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
     ref: z.string().optional().describe("Ref ID from safari_snapshot"),
     selector: z.string().optional().describe("CSS selector"),
     text: z.string().optional().describe("Visible text to find and hover"),
@@ -3164,7 +3216,7 @@ server.tool(
   "safari_native_keyboard",
   "OS-level keyboard event via macOS CGEvent — sends a real keypress (with optional modifiers) to the Safari window WITHOUT activating Safari or stealing focus. Use when safari_press_key's JS path doesn't reach React trust-gated handlers (Discord ProseMirror Enter, Slack send, virtualized editors). Keys: enter, return, tab, escape, space, delete, backspace, up/down/left/right, home, end, pageup, pagedown, f1-f6, a-z, 0-9 and common punctuation. Modifiers: cmd, shift, alt, ctrl. Produces isTrusted:true events. Never activates Safari — runs entirely in the background.",
   {
-    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
     key: z.string().describe("Key name: enter, escape, tab, space, arrow keys, letters, digits, etc."),
     modifiers: z.array(z.string()).optional().default([]).describe("Modifier keys: cmd, shift, alt, ctrl"),
   },
@@ -3177,10 +3229,10 @@ server.tool(
 
 server.tool(
   "safari_native_type",
-  "Insert text as real input, in the background (Safari is never activated). Inputs and textareas get it through the macOS accessibility tree (isTrusted beforeinput/input, any language, clipboard untouched); rich editors (contenteditable) get a real paste (Cmd+V to the Safari window). Unlike safari_fill which manipulates DOM directly (breaking React/ProseMirror state), this goes through the real paste pipeline — ProseMirror/Slate/Draft.js process the paste event natively and update their internal model. After native_type, pressing Enter (via safari_native_keyboard) will actually submit the form because the framework state matches the DOM. Saves and restores the user's clipboard. No focus stealing. Use for Discord, Slack, and any editor where safari_fill works visually but the content isn't 'really there' when you try to submit.",
+  "Insert text as real input, in the background (Safari is never activated, the clipboard is untouched). Inputs and textareas get it through the macOS accessibility tree (isTrusted beforeinput/input, any language); rich editors (contenteditable) and cross-origin frames get key events that carry the text, posted to Safari (the agent's window must be Safari's front window; the field is read back, and text that did not arrive is reported). Unlike safari_fill which manipulates DOM directly (breaking React/ProseMirror state), this is real input — ProseMirror/Slate/Draft.js process it natively and update their internal model. After native_type, pressing Enter (via safari_native_keyboard) will actually submit the form because the framework state matches the DOM. No focus stealing. Use for Discord, Slack, and any editor where safari_fill works visually but the content isn't 'really there' when you try to submit.",
   {
-    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
-    value: z.string().describe("Text to insert via clipboard paste"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
+    value: z.string().describe("Text to insert as real input"),
     selector: z.string().optional().describe("CSS selector of the editor element to focus first"),
     ref: z.string().optional().describe("Ref ID from safari_snapshot to focus first"),
   },
@@ -3197,7 +3249,7 @@ server.tool(
   "safari_fill",
   "Fill/replace value in an input, textarea, select, OR contenteditable (rich text). Handles React controlled inputs, ProseMirror, Draft.js, and Google Closure editors automatically. Use for SETTING a value (replaces existing). For code editors (Monaco/CodeMirror/Ace), use safari_replace_editor instead. For character-by-character typing in search boxes, use safari_type_text. IMPORTANT: When using ref, always take a FRESH safari_snapshot first — refs expire after each new snapshot (prefix changes: 5_xx → 6_xx).",
   {
-    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
     ref: z.string().optional().describe("Ref ID from safari_snapshot"),
     selector: z.string().optional().describe("CSS selector"),
     value: z.string().describe("Value to fill"),
@@ -3215,7 +3267,7 @@ server.tool(
 server.tool(
   "safari_clear_field",
   "Clear an input field",
-  { selector: z.string().describe("CSS selector of the input"), receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"), },
+  { selector: z.string().describe("CSS selector of the input"), receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"), },
   async (args) => {
     const result = await extensionOrFallback(
       "clear_field", { selector: args.selector, ..._explicitReceipt(args) },
@@ -3229,7 +3281,7 @@ server.tool(
   "safari_verify_state",
   "Verify the framework-level state of an editor/input matches the expected value. Returns JSON {match, mode, actual, expected, hint?}. Modern editors (ProseMirror, Lexical, Closure, React-controlled inputs) maintain state separately from the DOM — `.value` or `.textContent` may show new text while the internal store still holds old data, so a Submit click sends stale data. Call this AFTER safari_fill and BEFORE clicking Submit on critical forms (Featured.com, LinkedIn share, Medium, Reddit).",
   {
-    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
     selector: z.string().describe("CSS selector of the editor/input to verify"),
     expected: z.string().describe("Expected value or text fragment that should appear in framework state"),
   },
@@ -3243,7 +3295,7 @@ server.tool(
   "safari_select_option",
   "Select an option in a native <select> dropdown. Sets .value and dispatches change event. Pass `ref` (from safari_snapshot) for a select inside an iframe or shadow DOM — a plain `selector` only reaches the top document. For custom dropdowns (React/LinkedIn), use safari_click on the dropdown trigger, then safari_click on the option instead.",
   {
-    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
     selector: z.string().optional().describe("CSS selector of the select (top document only)"),
     ref: z.string().optional().describe("Ref ID from safari_snapshot — required for selects inside iframes/shadow DOM"),
     value: z.string().describe("Option value or visible label to select"),
@@ -3267,7 +3319,7 @@ server.tool(
     // If extension returned "Selected: " with empty/default value, fuzzy match may have failed.
     // Retry via AppleScript path which has the latest fuzzy match code.
     if (typeof result === 'string' && result.match(/^Selected:\s*$/) ) {
-      console.error('[Safari MCP] select_option returned empty value — retrying via AppleScript');
+      console.error('[Daylight] select_option returned empty value — retrying via AppleScript');
       result = await safari.selectOption(args);
     }
     return textResult(result);
@@ -3306,7 +3358,7 @@ server.tool(
   "safari_fill_form",
   "Fill multiple form fields at once",
   {
-    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
     fields: z.array(z.object({
       selector: z.string().describe("CSS selector"),
       value: z.string().describe("Value to fill"),
@@ -3327,7 +3379,7 @@ server.tool(
   "safari_press_key",
   "Press a keyboard key (enter, tab, escape, arrows, etc). Supports modifiers (cmd, shift, alt, ctrl).",
   {
-    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
     key: z.string().describe("Key name: enter, tab, escape, space, delete, up, down, left, right, or a single character"),
     modifiers: z.array(z.string()).optional().describe("Modifier keys: cmd, shift, alt, ctrl"),
   },
@@ -3344,7 +3396,7 @@ server.tool(
   "safari_type_text",
   "Type text character-by-character with realistic key events. Best for: search boxes (triggers autocomplete), chat inputs, and fields that react to each keystroke. For rich text editors (Medium, HackerNoon, LinkedIn), use safari_fill instead — it uses framework-native APIs. For code editors (Monaco/CodeMirror), use safari_replace_editor. When using ref, always take a FRESH safari_snapshot first — refs expire after each new snapshot.",
   {
-    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
     text: z.string().describe("Text to type"),
     ref: z.string().optional().describe("Ref ID from safari_snapshot"),
     selector: z.string().optional().describe("CSS selector to focus"),
@@ -3364,7 +3416,7 @@ server.tool(
   "safari_replace_editor",
   "Replace ALL content in a code editor (Monaco, CodeMirror, Ace, ProseMirror). Use ONLY for code editors — Airtable automations, GitHub gists, CodePen, n8n code nodes, etc. NOT for rich text editors like Medium/LinkedIn (use safari_fill for those). Detects ProseMirror/Draft.js/CodeMirror/Monaco/Ace and uses their native API.",
   {
-    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
     text: z.string().describe("The complete code/text to put in the editor"),
   },
   async ({ text, receipt }) => {
@@ -3382,7 +3434,7 @@ server.tool(
   "safari_screenshot",
   "Take a visual screenshot (base64 JPEG). EXPENSIVE — use safari_snapshot instead for most tasks. Only use screenshot when you need to verify visual layout, styling, images, or colors that snapshot can't show. Pass maxWidth (e.g. 1024) for layout checks — far fewer tokens.",
   {
-    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
     fullPage: z.boolean().optional().describe("Capture full page (not just viewport)"),
     maxWidth: z.coerce.number().optional().describe("Downscale to this pixel width before returning (default: env SAFARI_MCP_SCREENSHOT_MAX_WIDTH, else none). Retina captures are 2× the viewport; 1280 keeps text readable at a third fewer tokens, 800 is plenty for layout checks. 0 = never scale."),
   },
@@ -3397,7 +3449,7 @@ server.tool(
       // If AppleScript screenshot failed (permission lost), retry via extension only
       // But only if we're not in profile mode (extension may be from wrong profile)
       if (_extensionConnected && !_preferAppleScript && err.message && (err.message.includes("permission") || err.message.includes("screencapture") || err.message.includes("empty"))) {
-        console.error("[Safari MCP] Screenshot AppleScript failed, retrying via extension only");
+        console.error("[Daylight] Screenshot AppleScript failed, retrying via extension only");
         base64 = await sendToExtension("screenshot", { fullPage }, 15000);
       } else {
         throw err;
@@ -3413,7 +3465,7 @@ server.tool(
 server.tool(
   "safari_screenshot_element",
   "Take a screenshot of a specific element (by CSS selector). Returns a base64 image.",
-  { selector: z.string().describe("CSS selector of the element to capture"), receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"), },
+  { selector: z.string().describe("CSS selector of the element to capture"), receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"), },
   async ({ selector, receipt }) => {
     // The extension crops to JPEG, the AppleScript path to PNG; a miss comes back as text.
     return imageResult(await extensionOrFallback(
@@ -3429,7 +3481,7 @@ server.tool(
   "safari_scroll",
   "Scroll the page up or down by a specified amount",
   {
-    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
     direction: z.enum(["up", "down"]).optional().describe("Scroll direction (default: down)"),
     amount: z.coerce.number().optional().describe("Pixels to scroll (default: 500)"),
   },
@@ -3446,7 +3498,7 @@ server.tool(
   "safari_scroll_to",
   "Scroll to a specific position on the page",
   {
-    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
     x: z.coerce.number().optional().describe("X position (default: 0)"),
     y: z.coerce.number().optional().describe("Y position (default: 0)"),
   },
@@ -3463,7 +3515,7 @@ server.tool(
 
 server.tool(
   "safari_list_tabs",
-  "List every tab in this session's Safari window (titles + URLs, including the user's own tabs — verbose and rarely needed). Tabs this session owns carry a receipt. Prefer keeping the receipt from safari_new_tab over listing.",
+  "List every tab in this session's Safari window (titles + URLs, including the user's own tabs — verbose and rarely needed).",
   {},
   async () => {
     const result = await extensionOrFallback(
@@ -3477,12 +3529,12 @@ server.tool(
 
 server.tool(
   "safari_reload_extension",
-  "Hot-reload the Safari MCP Bridge extension — forces it to reload its own code from disk without requiring manual Safari Preferences → Extensions → toggle. Use after editing extension/background.js or extension/content.js in the safari-mcp repo. The extension briefly disconnects during reload and auto-reconnects within ~2 seconds. NOTE: this tool itself requires the extension version already installed to support the `reload_extension` command (added in v2.9.1+). If your extension is older, trigger a manual reload once to pick up this feature.",
+  "Kept from safari-mcp, where it reloads its Safari extension. Daylight does not use that extension (its bridge is off), so this tool only reports that the extension is not in use.",
   {},
   async () => {
     let result = await extensionOrFallback(
       "reload_extension", {},
-      async () => "Extension fallback not available — this command requires the Safari MCP Bridge extension."
+      async () => "Daylight does not use safari-mcp's Safari extension (the extension bridge is off), so there is no extension to reload."
     );
     // Proxy mode waits on the extension host inside /proxy-command. A host process
     // performs the same generation barrier here before reporting success locally.
@@ -3500,7 +3552,7 @@ server.tool(
 
 server.tool(
   "safari_new_tab",
-  "Open a new background tab (never steals focus), optionally with a URL. Returns {tabIndex, safeUrl, receipt}. KEEP THE RECEIPT and pass it as `receipt` to every later call on this tab — it survives MCP reconnects, daemon restarts, parallel sessions and subagents, and makes safari_list_tabs / safari_switch_tab unnecessary.",
+  "Open a new tab in the front Safari window, optionally with a URL, without activating Safari (never steals focus). Unless DAYLIGHT_SHOW_TAB=0 or DAYLIGHT_VISUAL=0 it is shown as that window's current tab, so the user can watch. Returns {tabIndex, safeUrl, windowId}. It becomes this session's current tab: later calls act in it until you switch or close tabs.",
   { url: z.string().optional().describe("URL to open (empty for blank tab)") },
   async ({ url }) => {
     // Safari may suspend the profile worker between calls. Give it one full wake
@@ -3554,8 +3606,10 @@ server.tool(
         ...out,
         receipt: null,
         via: "applescript",
-        note: "The Safari extension was not connected, so AppleScript opened this tab without a receipt. " +
-          "Keep working in it without one, or open a new tab once safari_doctor shows the extension connected.",
+        // after the tab cap's note, which this one used to replace
+        note: (out.note ? `${out.note} ` : "") +
+          "Daylight opens tabs through AppleScript, so this tab has no receipt (receipts come from the " +
+          "Safari extension, which Daylight does not use). Keep working in it without one.",
       };
     }
     return { content: [{ type: "text", text: typeof out === 'string' ? out : JSON.stringify(out) }] };
@@ -3564,10 +3618,10 @@ server.tool(
 
 server.tool(
   "safari_close_tab",
-  "Close the current tab. After a daemon/session restart, pass the opaque receipt returned by safari_new_tab or safari_list_tabs.",
+  "Close the current tab.",
   {
-    receipt: z.string().optional().describe("Opaque extension-issued tab receipt"),
-    url: z.string().optional().describe("Deprecated legacy receipt URL"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
+    url: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
   },
   async ({ receipt, url }) => {
     const supplied = receipt || url || "";
@@ -3610,18 +3664,18 @@ server.tool(
 
 server.tool(
   "safari_switch_tab",
-  "Switch the MCP session's logical target without focusing Safari. Pass an index for the current session window, or an opaque receipt to recover the exact owned tab across Safari windows; a valid receipt takes precedence over any supplied index. Rarely needed: passing `receipt` on each tool call already targets that tab.",
+  "Switch the MCP session's logical target without focusing Safari. Pass the index of one of this session's tabs in its Safari window.",
   {
-    index: z.coerce.number().optional().describe("Tab index (starting from 1); optional when receipt is provided"),
-    receipt: z.string().optional().describe("Opaque extension-issued receipt for the exact owned tab"),
-    url: z.string().optional().describe("Deprecated legacy receipt URL"),
+    index: z.coerce.number().optional().describe("Tab index (starting from 1)"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
+    url: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
   },
   async ({ index, receipt, url }) => {
     const supplied = receipt || url || "";
     const token = _receiptToken(supplied);
     if (supplied && !token) {
       const msg = "⚠️ Tab safety: refusing switch_tab — invalid receipt.";
-      console.error(`[Safari MCP] ${msg}`);
+      console.error(`[Daylight] ${msg}`);
       return errorResult(msg);
     }
     if (!token && (!Number.isInteger(index) || index < 1)) {
@@ -3663,7 +3717,7 @@ server.tool(
           const isTrackedRedirect = !!trackedOrigin && trackedOrigin === _originOf(target.url);
           if (!isBlankOwned && !isTrackedRedirect && !allowUserTabs()) {
             const msg = `⚠️ Tab safety: refusing switch_tab to index ${index} (${_safeUrlForOutput(target.url)}) — not opened by this MCP session. Use safari_new_tab to open your own tab, or set SAFARI_MCP_ALLOW_USER_TABS=1 to let switch_tab adopt a tab you already had open.`;
-            console.error(`[Safari MCP] ${msg}`);
+            console.error(`[Daylight] ${msg}`);
             return errorResult(msg);
           }
           // With the opt-in the switch goes ahead, and the AppleScript fallback below adopts the tab (#92).
@@ -3686,7 +3740,7 @@ server.tool(
           if (!err?.unproven || !allowUserTabs()) throw err;
         }
         const claimed = await safari.switchTab(index, { adopt: true });
-        console.error(`[Safari MCP] switch_tab adopted ${_safeUrlForOutput(safari.getActiveTabURL())} (user tab, opted-in via SAFARI_MCP_ALLOW_USER_TABS)`);
+        console.error(`[Daylight] switch_tab adopted ${_safeUrlForOutput(safari.getActiveTabURL())} (user tab, opted-in via SAFARI_MCP_ALLOW_USER_TABS)`);
         return claimed;
       }
     );
@@ -3725,7 +3779,7 @@ server.tool(
   "safari_wait_for",
   "Wait for an element or text to appear on the page",
   {
-    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
     selector: z.string().optional().describe("CSS selector to wait for"),
     text: z.string().optional().describe("Text to wait for"),
     timeout: z.coerce.number().optional().describe("Timeout in ms (default: 10000)"),
@@ -3905,14 +3959,14 @@ server.tool(
 
 server.tool(
   "safari_list_frames",
-  "List every document in the tab — the main page plus each iframe — with its frameId, URL and text length. Use when a page's content lives in a cross-origin iframe (an embedded app, a micro-frontend shell, a payment field): safari_read_page and safari_evaluate see only the main document there and come back empty or with a loader. Pass the frameId or a URL substring as safari_evaluate's `frame` to run inside it.",
+  "Kept from safari-mcp, where its Safari extension lists the documents in a tab (the main page and each iframe). Daylight's extension bridge is off, so this tool only answers that it cannot list frames: AppleScript reaches only the main document.",
   {
-    receipt: z.string().optional().describe("Opaque extension-issued tab receipt"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
   },
   async (args) => {
     const result = await extensionOrFallback(
       "list_frames", { ..._explicitReceipt(args) },
-      () => { throw new Error("safari_list_frames needs the extension — AppleScript cannot enumerate frames. Check safari_doctor."); }
+      () => { throw new Error("safari_list_frames needs safari-mcp's Safari extension, which Daylight does not use: AppleScript cannot list frames."); }
     );
     return { content: [{ type: "text", text: typeof result === "string" ? result : JSON.stringify(result, null, 2) }] };
   }
@@ -3922,11 +3976,11 @@ server.tool(
 
 server.tool(
   "safari_evaluate",
-  "Execute JavaScript in the current page (a returned Promise is awaited — fetch/timers work in background tabs; requestAnimationFrame never fires there). Automatically falls back to AppleScript when CSP blocks execution (e.g. Google Search Console, LinkedIn). For reading data, prefer safari_read_page or safari_snapshot. For interactions, prefer safari_click/fill with refs.",
+  "Execute JavaScript in the current page (a returned Promise is awaited — fetch/timers work in background tabs; requestAnimationFrame never fires there). Runs through AppleScript (the extension bridge is off in Daylight), which works where CSP blocks injected scripts (e.g. Google Search Console, LinkedIn). For reading data, prefer safari_read_page or safari_snapshot. For interactions, prefer safari_click/fill with refs.",
   {
     script: z.string().describe("JavaScript code to execute"),
-    frame: z.union([z.string(), z.number()]).optional().describe("Run inside a sub-frame instead of the main document: a frameId from safari_list_frames, or a substring of the frame's URL (must match exactly one). Needed for cross-origin iframes — micro-frontend app shells, embedded checkouts — where the main document only holds a loader."),
-    receipt: z.string().optional().describe("Opaque extension-issued tab receipt — pass the one safari_new_tab returned to keep targeting that tab after an MCP reconnect"),
+    frame: z.union([z.string(), z.number()]).optional().describe("Not available in Daylight (the extension bridge is off): a call that passes it is refused. Scripts run in the main document."),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
   },
   async (args) => {
     const result = await extensionOrFallback(
@@ -3934,7 +3988,7 @@ server.tool(
       { script: args.script, ...(args.frame === undefined ? {} : { frame: args.frame }), ..._explicitReceipt(args) },
       () => {
         if (args.frame !== undefined) {
-          throw new Error("safari_evaluate: frame targeting needs the extension — AppleScript reaches only the main document. Check the extension is connected (safari_doctor).");
+          throw new Error("safari_evaluate: `frame` needs safari-mcp's Safari extension, which Daylight does not use: AppleScript reaches only the main document.");
         }
         return safari.evaluate(args);
       }
@@ -3945,10 +3999,10 @@ server.tool(
 
 server.tool(
   "safari_eval_file",
-  "Execute JavaScript read from a FILE path (avoids passing huge scripts inline / manual copy). Same engine as safari_evaluate: extension-first (no focus steal), AppleScript fallback. Use to upload binary via a generated .js containing base64.",
+  "Execute JavaScript read from a FILE path (avoids passing huge scripts inline / manual copy). Same engine as safari_evaluate: AppleScript (the extension bridge is off in Daylight). Use to upload binary via a generated .js containing base64.",
   {
     path: z.string().describe("Absolute path to a .js file whose contents are the script to execute"),
-    receipt: z.string().optional().describe("Opaque extension-issued tab receipt — pass the one safari_new_tab returned to keep targeting that tab after an MCP reconnect"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
   },
   async (args) => {
     const script = readFileSync(args.path, "utf8");
@@ -3964,7 +4018,7 @@ server.tool(
 server.tool(
   "safari_get_element",
   "Get detailed info about an element (tag, text, rect, attributes, visibility)",
-  { selector: z.string().describe("CSS selector"), receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"), },
+  { selector: z.string().describe("CSS selector"), receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"), },
   async (args) => {
     const result = await extensionOrFallback(
       "get_element", { selector: args.selector, ..._explicitReceipt(args) },
@@ -3980,7 +4034,7 @@ server.tool(
   {
     selector: z.string().describe("CSS selector"),
     limit: z.coerce.number().optional().describe("Max results (default: 20)"),
-    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
   },
   async (args) => {
     const result = await extensionOrFallback(
@@ -4006,7 +4060,7 @@ server.tool(
   "safari_hover",
   "Hover over element. Use ref, selector, or x/y",
   {
-    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
     ref: z.string().optional().describe("Ref ID from safari_snapshot"),
     selector: z.string().optional().describe("CSS selector"),
     x: z.coerce.number().optional().describe("X coordinate"),
@@ -4028,7 +4082,7 @@ server.tool(
   "safari_handle_dialog",
   "Set up handler for the next alert/confirm/prompt dialog",
   {
-    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
     action: z.enum(["accept", "dismiss"]).optional().describe("Accept or dismiss (default: accept)"),
     text: z.string().optional().describe("Text to enter for prompt dialogs"),
   },
@@ -4081,7 +4135,7 @@ server.tool(
   "safari_upload_file",
   "Upload a file to a <input type='file'> element via JavaScript DataTransfer — NO file dialog, NO UI interaction. IMPORTANT: Do NOT click the file input before calling this tool — just provide the selector and file path. If a file dialog is already open, this tool will close it first. NOTE: 'verified 0 files' may appear even on success if the site uses a custom upload handler — check visually with safari_snapshot. For an IMAGE going into a composer/editor that should show a thumbnail, pass verifyPreview:true — some sites (Google Business Profile) accept the file handle and flip their UI to 'attached' while ingesting nothing, and the post then publishes with no image.",
   {
-    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
     selector: z.string().describe("CSS selector of the file input"),
     filePath: z.string().describe("Absolute path to the file to upload"),
     verifyPreview: z.boolean().optional().describe("Require a visible preview (blob:/data: image) to appear; if none does, the synthetic pickup was a ghost and this escalates to a real OS file dialog. Use for images going into a composer."),
@@ -4104,7 +4158,7 @@ server.tool(
   "safari_paste_image",
   "Paste an image from a local file into the focused element via JS DataTransfer (no clipboard, no focus steal). Works on Medium, dev.to, HackerNoon, TOI, etc.",
   {
-    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
     filePath: z.string().describe("Absolute path to the image file (PNG, JPG, WebP)"),
   },
   async ({ filePath, receipt }) => {
@@ -4182,14 +4236,14 @@ server.tool(
 
 server.tool(
   "safari_run_script",
-  "Batch Safari actions in one MCP session. Named profiles use the verified extension and support: newTab, switchTab, getReceipt, listTabs, closeTab, navigate, navigateAndRead, readPage, snapshot, getElementInfo, querySelectorAll, waitFor, waitForTime, click, clickAndOpenPopup, fill, fillForm, clearField, typeText, selectOption, pressKey, scroll, scrollTo, scrollToElement, hover, evaluate, reload, goBack, goForward. switchTab accepts an index or an opaque receipt; a valid receipt recovers the exact owned tab across Safari windows without focusing one. clickAndOpenPopup takes exactly one selector or snapshot ref, targets one exact frame, performs one click, captures a blocked HTTP(S) window.open, and opens it as a background tab without focusing Safari; it refuses CAPTCHA/challenge targets and never returns URL query/hash data. Non-profile mode retains the legacy action set plus getReceipt; there, closeTab and switchTab take a tab index, not a receipt, and getReceipt needs the tab's receipt in args. After a cross-origin redirect, rotate the tab's receipt with {\"action\":\"getReceipt\",\"args\":{\"receipt\":\"<old receipt>\"}}.",
+  "Batch Safari actions in one MCP session, run in order. Each step is {action, args}, args as the matching tool takes them. Actions: navigate, navigateAndRead, reload, goBack, goForward, newTab, switchTab and closeTab (by tab index: {index}), listTabs, click, doubleClick, rightClick, clickAndWait, hover, fill, fillForm, fillAndSubmit, clearField, typeText, pressKey, selectOption, scroll, scrollTo, scrollToElement, readPage, getPageSource, screenshot, screenshotElement, evaluate, waitFor, waitForTime, getElementInfo, querySelectorAll, verifyState, extractTables, extractMeta, extractImages, extractLinks, analyzePage, detectForms, getAccessibilityTree, getPerformanceMetrics, getLocalStorage, setLocalStorage, deleteLocalStorage, getSessionStorage, setSessionStorage, deleteSessionStorage, getCookies, setCookie, deleteCookies, reactSelectSet, reactSelectListOptions, nativeClick, nativeHover, nativeType, nativeKeyboard, replaceEditorContent, uploadFile, mockNetworkRoute. A step refused by a tab-safety check, or a switchTab that fails, stops the batch.",
   {
     steps: z.array(z.object({
       action: z.string().describe("Action name (e.g. 'navigate', 'click', 'fill')"),
       args: z.record(z.string(), z.unknown()).optional().describe("Arguments for the action"),
     })).describe("Array of steps to execute sequentially"),
   },
-  async ({ steps }) => {
+  async ({ steps }, extra) => {
     // Preserve the full historical action surface for non-profile installations.
     // Named-profile sessions cannot use it because safari.runScript drives Safari via
     // AppleScript and loses the verified profile/tab-id boundary; they use the
@@ -4212,6 +4266,7 @@ server.tool(
         // with no index at all.
         if ((action === "closeTab" || action === "switchTab") &&
             (stepArgs?.receipt || stepArgs?.receiptUrl || stepArgs?.url)) {
+          if (_BRIDGE_OFF) throw _receiptNeedsExtension(action === "closeTab" ? "close_tab" : "switch_tab");
           throw new Error(
             `Tab safety: without SAFARI_PROFILE, run_script's ${action} runs through AppleScript, which ` +
             `cannot tell which tab a receipt names. Pass the receipt to safari_${action === "closeTab" ? "close_tab" : "switch_tab"} instead.`
@@ -4269,12 +4324,15 @@ server.tool(
       // It has to name its tab here: this batch's AppleScript steps (newTab, switchTab) move to a
       // tab without touching the session's receipt, which then names a tab the batch has left.
       const getReceipt = (stepArgs) => {
+        if (_BRIDGE_OFF) throw _receiptNeedsExtension();
         if (!stepArgs?.receipt) {
           throw new Error("Tab safety: without SAFARI_PROFILE, getReceipt needs the receipt of the tab it rotates, in args.receipt.");
         }
         return _runExtensionBatchAction("getReceipt", stepArgs);
       };
-      return textResult(await safari.runScript({ steps, onStep, actions: { switchTab, newTab, closeTab, getReceipt } }));
+      // Daylight: `extra.stepGate` is the Stop check of the overlay that wraps this server (one per session in
+      // HTTP mode), asked before every step; without it runScript falls back to the process-wide gate.
+      return textResult(await safari.runScript({ steps, onStep, actions: { switchTab, newTab, closeTab, getReceipt }, stepGate: /** @type {any} */ (extra)?.stepGate }));
     }
 
     // Keep every step in one MCP request/session and route it through
@@ -4356,7 +4414,7 @@ server.tool(
   "safari_accessibility_snapshot",
   "Get the accessibility tree of the page (roles, ARIA labels, focusable elements, form states). Essential for a11y auditing.",
   {
-    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
     selector: z.string().optional().describe("CSS selector for subtree (default: full page)"),
     maxDepth: z.coerce.number().optional().describe("Max tree depth (default: 5)"),
   },
@@ -4568,7 +4626,7 @@ server.tool(
   "safari_network_details",
   "Get captured network requests with full details (must call safari_start_network_capture first)",
   {
-    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
     limit: z.coerce.number().optional().describe("Max requests (default: 50)"),
     filter: z.string().optional().describe("Filter by URL substring"),
   },
@@ -4793,7 +4851,7 @@ server.tool(
 
 server.tool(
   "safari_doctor",
-  "Diagnose the macOS permission + daemon chain in one shot: Safari running, Apple Events/Automation, native helper daemon, Accessibility (native clicks), Screen Recording, and the helper's codesign identity. Returns a pass/fail checklist with the exact System Settings fix per failure, then the extension bridge: which worker holds the profile lease, every worker that tried and what the profile probe answered it, and what each Safari profile's extension storage holds. Run this FIRST when clicks/screenshots/startup 'don't work even with permissions granted' or when tools answer 'profile extension unavailable'.",
+  "Diagnose the macOS permission + daemon chain in one shot: Safari running, Apple Events/Automation, native helper daemon, Accessibility (native clicks), Screen Recording, and the helper's codesign identity. Returns a pass/fail checklist with the exact System Settings fix per failure (grant them to the app your MCP client runs in, never to the helper; under launchd, to node, and to daylight-helper too if a check still fails), then one line saying that the extension bridge is off in Daylight. Run this FIRST when clicks/screenshots/startup 'don't work even with permissions granted'.",
   {},
   async () => {
     const result = await safari.doctor();
@@ -4821,7 +4879,7 @@ server.tool(
   "safari_scroll_to_element",
   "Scroll to element by CSS selector OR text. For virtual DOM (Airtable) use text — scrolls down until text appears in DOM.",
   {
-    receipt: z.string().optional().describe("Tab receipt from safari_new_tab — pins this call to that tab (survives reconnects/subagents)"),
+    receipt: z.string().optional().describe("Omit it: Daylight has no tab receipts and refuses a call that passes one"),
     selector: z.string().optional().describe("CSS selector of target element"),
     text: z.string().optional().describe("Text to find — scrolls down until it appears (for virtual DOM/lazy loading)"),
     block: z.enum(["start", "center", "end", "nearest"]).optional().describe("Scroll alignment (default: center)"),
@@ -4901,7 +4959,7 @@ let _bannerShown = false;
 function _showStartupBanner(server) {
 try {
   if (process.env.SAFARI_MCP_QUIET !== "1") {
-    const bannerStateFile = join(homedir(), ".safari-mcp", "last-banner");
+    const bannerStateFile = join(OWNERSHIP_DIR, "last-banner");
     if (!existsSync(OWNERSHIP_DIR)) mkdirSync(OWNERSHIP_DIR, { recursive: true });
     let lastShown = 0;
     try { lastShown = parseInt(readFileSync(bannerStateFile, "utf8"), 10) || 0; } catch {}
@@ -4914,8 +4972,7 @@ try {
       // Count tools at runtime — a hardcoded number here drifted to 96 while the code had 97.
       const toolCount = Object.keys(server._registeredTools ?? {}).length;
       const toolsPhrase = toolCount ? `${toolCount} tools, ` : "";
-      console.error(`[Safari MCP] 🦁 v${version} ready — ${toolsPhrase}native WebKit, zero Chrome.`);
-      console.error(`[Safari MCP] ⭐ Like it? Star: https://github.com/achiya-automation/safari-mcp`);
+      console.error(`[Daylight] v${version} ready — ${toolsPhrase}your real Safari, with a visible overlay.`);
       console.error("");
       try { writeFileSync(bannerStateFile, String(Date.now()), { mode: 0o600 }); } catch {}
     }
@@ -4926,24 +4983,6 @@ try {
 // Under a profile the monitor can only log: _closeOldestMCPTab() refuses to touch profile tabs, and
 // its RSS reading hides compressed/swapped pages (433MB of RSS against 6.8GB of footprint, 27.9).
 if (!process.env.SAFARI_PROFILE) _startMemoryMonitor();
-
-// Runtime guard for the silent stale-identity regression (#29): postinstall re-signs the
-// helper to a stable id so the Accessibility grant persists, but `npm ci`, `--ignore-scripts`,
-// Docker and Smithery installs skip postinstall entirely — leaving the swiftc one-off id and
-// a grant that breaks invisibly. Warn once on stderr (non-blocking) so it's diagnosable.
-(function warnIfHelperIdentityDrifted() {
-  try {
-    if (process.platform !== "darwin") return;
-    const helper = join(dirname(fileURLToPath(import.meta.url)), "safari-helper");
-    if (!existsSync(helper)) return;
-    execFile("codesign", ["-d", "--verbose=2", helper], { timeout: 4000 }, (_err, stdout, stderr) => {
-      const text = (stdout || "") + (stderr || "");
-      if (text && !/Identifier=com\.achiya-automation\.safari-mcp/.test(text)) {
-        console.error("[Safari MCP] ⚠ safari-helper codesign identity is not the stable id — native clicks may silently fail. Run the safari_doctor tool to diagnose.");
-      }
-    });
-  } catch { /* best-effort, never block startup */ }
-})();
 
 // Transport is chosen at runtime: default stdio (unchanged), or a shared HTTP instance when
 // SAFARI_MCP_HTTP=1 (many Claude sessions → one process). buildServer is the per-session factory.

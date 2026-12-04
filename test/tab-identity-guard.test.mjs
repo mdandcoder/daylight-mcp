@@ -118,7 +118,10 @@ const bodyOf = (head) => {
 
 test("every page script a step runs in the tab it proved checks the tab first", () => {
   const inTab = bodyOf("async function _inTab(");
-  const sites = [...inTab.matchAll(/do JavaScript "\$\{/g)].map((m) => inTab.slice(m.index + 17, m.index + 17 + 90));
+  // Daylight: the stale-script guard may come first. It only throws (a script that reaches the page
+  // after its caller gave up does nothing), so nothing runs on the page before the proof.
+  const sites = [...inTab.matchAll(/do JavaScript "\$\{/g)]
+    .map((m) => inTab.slice(m.index + 17, m.index + 17 + 120).replace(/^_staleGuardJS\(\)\}\$\{/, "").slice(0, 90));
   assert.ok(sites.length >= 4, `expected _inTab's page scripts, found ${sites.length}`);
   for (const site of sites) {
     assert.ok(
@@ -128,7 +131,7 @@ test("every page script a step runs in the tab it proved checks the tab first", 
       `_inTab runs a page script that does not prove the tab first: ${site}`
     );
   }
-  assert.match(inTab, /const byMarker = _doJSLiteral\(_provenTabJS\(tab\.marker, js, \{ positional: false, stamp: stamp \|\| markerOnly \}\)\);/);
+  assert.match(inTab, /const byMarker = (?:_staleGuardJS\(\) \+ )?_doJSLiteral\(_provenTabJS\(tab\.marker, js, \{ positional: false, stamp: stamp \|\| markerOnly \}\)\);/);
   const proven = bodyOf("function _provenTabJS(");
   const check = proven.indexOf("if(!own&&(!P||");
   assert.ok(check > 0 && check < proven.indexOf("return 'MCP_OK:'"), "_provenTabJS must refuse before it runs the script");

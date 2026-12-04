@@ -2,17 +2,14 @@
 /**
  * Pairing hands a downloaded Safari extension the bridge token without building it in.
  * `safari-mcp pair` prints a one-time code; the extension's popup trades it at POST /pair.
- * Covered here: the code itself, the daemon route, the worker's token and pairing code,
- * the popup, the build script, and one round trip through the real CLI, daemon and worker
- * code in a temporary HOME, on free ports (never the production bridge ports).
+ * Covered here: the code itself, the worker's token and pairing code, and the popup.
+ * (Daylight keeps the extension bridge off and has no `pair` command, so the round trip
+ * through the CLI and a live bridge, and the Xcode app's token build script, are gone.)
  *
  * Run:  node --test test/pairing.test.mjs
  */
 import assert from "node:assert/strict";
-import { spawn, execFileSync } from "node:child_process";
-import { once } from "node:events";
-import { mkdtempSync, readFileSync, statSync, existsSync, writeFileSync, rmSync, chmodSync } from "node:fs";
-import { createServer } from "node:net";
+import { mkdtempSync, readFileSync, statSync, existsSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -88,7 +85,6 @@ test("a damaged pairing file never pairs", () => {
 const worker = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
 const popupHtml = readFileSync(new URL("../extension/popup/popup.html", import.meta.url), "utf8");
 const popupJs = readFileSync(new URL("../extension/popup/popup.js", import.meta.url), "utf8");
-const embedScript = new URL("../scripts/embed-bridge-token.sh", import.meta.url).pathname;
 
 const TOKEN = "c".repeat(64);
 const BUILT_IN = "d".repeat(64);
@@ -263,140 +259,4 @@ test("the popup formats the code, pairs through the worker, and shows its answer
   assert.match(popup.$("pairMessage").textContent, /^Paired/);
   assert.equal(input.value, "");
   assert.equal(popup.$("pairButton").disabled, false);
-});
-
-function runEmbed(env) {
-  const home = mkdtempSync(join(tmpdir(), "safari-mcp-embed-"));
-  const build = join(home, "build");
-  const output = execFileSync("/bin/sh", [embedScript], {
-    env: { PATH: process.env.PATH, HOME: home, TARGET_BUILD_DIR: build, UNLOCALIZED_RESOURCES_FOLDER_PATH: "Resources", ...env },
-    encoding: "utf8",
-  });
-  return { home, resource: join(build, "Resources", "bridge-auth-token"), output };
-}
-
-test("a local build embeds this Mac's token; a release build embeds none", () => {
-  const local = runEmbed({});
-  const token = readFileSync(join(local.home, ".safari-mcp-bridge-token"), "utf8").trim();
-  assert.match(token, /^[0-9a-f]{64}$/);
-  assert.equal(readFileSync(local.resource, "utf8").trim(), token);
-  assert.equal(statSync(local.resource).mode & 0o777, 0o600);
-
-  const release = runEmbed({ SAFARI_MCP_EMBED_BRIDGE_TOKEN: "NO" });
-  assert.equal(existsSync(release.resource), false);
-  assert.equal(existsSync(join(release.home, ".safari-mcp-bridge-token")), false, "a release build must not even create one");
-  assert.match(release.output, /will ask to pair/);
-
-  // An existing token is reused, not replaced.
-  writeFileSync(join(local.home, ".safari-mcp-bridge-token"), "e".repeat(64));
-  const again = execFileSync("/bin/sh", [embedScript], {
-    env: { PATH: process.env.PATH, HOME: local.home, TARGET_BUILD_DIR: join(local.home, "build"), UNLOCALIZED_RESOURCES_FOLDER_PATH: "Resources" },
-    encoding: "utf8",
-  });
-  assert.equal(again, "");
-  assert.equal(readFileSync(local.resource, "utf8").trim(), "e".repeat(64));
-
-  // A release build into a folder that a local build used removes the token left there.
-  execFileSync("/bin/sh", [embedScript], {
-    env: { PATH: process.env.PATH, HOME: local.home, TARGET_BUILD_DIR: join(local.home, "build"), UNLOCALIZED_RESOURCES_FOLDER_PATH: "Resources", SAFARI_MCP_EMBED_BRIDGE_TOKEN: "NO" },
-    encoding: "utf8",
-  });
-  assert.equal(existsSync(local.resource), false);
-});
-
-async function freePort() {
-  const server = createServer();
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const { port } = /** @type {import("node:net").AddressInfo} */ (server.address());
-  server.close();
-  await once(server, "close");
-  return port;
-}
-
-test("the CLI's code buys the bridge token once, and only from an extension origin", { timeout: 45_000 }, async () => {
-  const home = mkdtempSync(join(tmpdir(), "safari-mcp-pair-home-"));
-  const { SAFARI_PROFILE: _profile, SAFARI_MCP_HTTP: _http, ...parentEnv } = process.env;
-  const bridgePort = await freePort();
-  const env = {
-    ...parentEnv,
-    HOME: home,
-    SAFARI_MCP_QUIET: "1",
-    SAFARI_MCP_BRIDGE_PORT: String(bridgePort),
-    SAFARI_MCP_BRIDGE_WS_PORT: String(await freePort()),
-  };
-
-  const printed = execFileSync(process.execPath, ["cli.js", "pair"], { cwd: process.cwd(), env, encoding: "utf8" });
-  const code = printed.match(/pairing code: ([0-9A-Z]{4}-[0-9A-Z]{4})/)?.[1];
-  assert.ok(code, `no code in:\n${printed}`);
-  assert.equal(statSync(join(home, ".safari-mcp-pairing")).mode & 0o777, 0o600);
-
-  const child = spawn(process.execPath, ["index.js"], { cwd: process.cwd(), env, stdio: ["pipe", "pipe", "pipe"] });
-  let stderr = "";
-  child.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
-  try {
-    const deadline = Date.now() + 15_000;
-    while (!new RegExp(`listening on port ${bridgePort} \\(extension host\\)`).test(stderr)) {
-      if (Date.now() > deadline || child.exitCode !== null) throw new Error(`daemon did not start:\n${stderr}`);
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    const token = readFileSync(join(home, ".safari-mcp-bridge-token"), "utf8").trim();
-    assert.match(token, /^[0-9a-f]{64}$/);
-
-    const extension = "safari-web-extension://0123ABCD-test";
-    // node's fetch omits Origin; set it the way Safari does for each caller.
-    const pair = (body, origin) => fetch(`http://127.0.0.1:${bridgePort}/pair`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...(origin ? { Origin: origin } : {}) },
-      body: JSON.stringify(body),
-    });
-
-    // A web page (its own origin) or a caller with no Origin never reaches the code check.
-    assert.equal((await pair({ code }, "https://evil.example")).status, 403);
-    assert.equal((await pair({ code }, "")).status, 403);
-    assert.equal((await pair({ code }, "null")).status, 403);
-
-    const wrong = await pair({ code: code.startsWith("0") ? "1111-1111" : "0000-0000" }, extension);
-    assert.equal(wrong.status, 401);
-    assert.doesNotMatch(await wrong.text(), /[0-9a-f]{64}/);
-
-    // The worker's own pairing code, as the popup triggers it, against this daemon. Safari
-    // adds the extension origin to every extension-page request; node's fetch has to be told.
-    let paired = null;
-    const worker = pairingHarness({
-      ports: [bridgePort],
-      fetch: async (url, init) => {
-        const response = await fetch(url, { ...init, headers: { ...init.headers, Origin: extension } });
-        paired = response;
-        return response;
-      },
-    });
-    assert.deepEqual(await worker._pairWithBridge(code.toLowerCase()), { ok: true });
-    assert.equal(worker.store.mcpPairedBridgeTokenV1, token);
-    assert.equal(await worker._bridgeAuthToken(), token);
-    assert.equal(paired.headers.get("cache-control"), "no-store");
-    assert.equal(paired.headers.get("access-control-allow-origin"), extension);
-
-    const again = await pair({ code }, extension);
-    assert.equal(again.status, 401, "a code pairs once");
-
-    // The paired token is the one every command endpoint checks.
-    const connect = (headerToken) => fetch(`http://127.0.0.1:${bridgePort}/heartbeat`, {
-      method: "POST",
-      headers: { Origin: extension, "X-Safari-MCP-Token": headerToken, "X-Safari-MCP-Worker": "a".repeat(32) },
-    });
-    assert.equal((await connect("b".repeat(64))).status, 401);
-    assert.notEqual((await connect(token)).status, 401);
-
-    assert.ok(!stderr.includes(token), "the daemon must never log the bridge token");
-    assert.ok(!stderr.includes(code) && !stderr.includes(code.replace("-", "")), "the daemon must never log the code");
-    assert.match(stderr, /A Safari extension paired with this bridge/);
-  } finally {
-    if (child.exitCode === null) {
-      const exited = once(child, "exit");
-      child.kill("SIGTERM");
-      await exited;
-    }
-    rmSync(home, { recursive: true, force: true });
-  }
 });

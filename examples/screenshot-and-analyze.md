@@ -1,6 +1,6 @@
 # Screenshot and Analyze
 
-Take screenshots of websites for visual inspection, capture specific elements, and export pages as PDF. Since Safari MCP uses your real browser, screenshots show the page exactly as you see it -- with your theme, extensions, and logged-in state.
+Take screenshots of websites for visual inspection, capture specific elements, and export pages as PDF. Since Daylight uses your real browser, screenshots show the page exactly as you see it -- with your theme, extensions, and logged-in state. Daylight hides its overlay while it captures, so the arrow and the status pill stay out of the image.
 
 ## 1. Take a full-page screenshot
 
@@ -79,4 +79,4 @@ Save the current page as a PDF file.
 
 ## Why this works without re-authenticating
 
-Because Safari MCP operates on your real Safari profile, screenshots of GitHub show your logged-in dashboard, not a login page. The same applies to Gmail, Slack, Jira, or any site where you have an active session.
+Because Daylight operates on your real Safari profile, screenshots of GitHub show your logged-in dashboard, not a login page. The same applies to Gmail, Slack, Jira, or any site where you have an active session.

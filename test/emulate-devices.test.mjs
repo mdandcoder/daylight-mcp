@@ -9,14 +9,18 @@
  * Run:  node --test test/emulate-devices.test.mjs
  */
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, after } from "node:test";
 import vm from "node:vm";
 import {
   EMULATION_DEVICES,
   resolveEmulation,
   buildNavigatorOverrideJS,
   RESET_NAVIGATOR_JS,
+  cleanupHelper,
 } from "../safari.js";
+
+// safari.js starts its native helper when it loads; stop it, or this file never ends.
+after(cleanupHelper);
 
 const IOS_27 = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1";
 const IPADOS_27 = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15";

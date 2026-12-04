@@ -10,9 +10,12 @@
  * Run:  node --test test/storage-page-js-runner.test.mjs
  */
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, after } from "node:test";
 import { readFileSync } from "node:fs";
 import * as safari from "../safari.js";
+
+// safari.js starts its native helper when it loads; stop it, or this file never ends.
+after(safari.cleanupHelper);
 
 const safariSource = readFileSync(new URL("../safari.js", import.meta.url), "utf8");
 const indexSource = readFileSync(new URL("../index.js", import.meta.url), "utf8");

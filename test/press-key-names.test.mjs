@@ -4,9 +4,11 @@
  * as given and pages compare it to the DOM value, so the server has to translate them.
  */
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, after } from "node:test";
 import { readFileSync } from "node:fs";
-import { domKeyName } from "../safari.js";
+import { domKeyName, cleanupHelper } from "../safari.js";
+// safari.js starts its native helper when it loads; stop it, or this file never ends.
+after(cleanupHelper);
 
 test("documented short names become DOM key values", () => {
   for (const [name, value] of [

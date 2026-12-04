@@ -44,7 +44,7 @@ function popupDom(html) {
   return window;
 }
 
-test("run_script exposes the verified-profile-only clickAndOpenPopup action", () => {
+test("run_script keeps the verified-profile-only clickAndOpenPopup action, and Daylight does not offer it", () => {
   const dispatcher = extract(
     index,
     "async function _runExtensionBatchAction(",
@@ -60,10 +60,11 @@ test("run_script exposes the verified-profile-only clickAndOpenPopup action", ()
   assert.match(dispatcher, /"click_open_popup"/);
   assert.match(dispatcher, /requires exactly one of selector or ref/);
   assert.match(dispatcher, /_sanitizeTabResult/);
-  assert.match(tool, /clickAndOpenPopup/);
-  assert.match(tool, /refuses CAPTCHA\/challenge targets/);
-  assert.match(tool, /never returns URL query\/hash data/);
   assert.match(tool, /"click", "clickAndOpenPopup", "fill"/);
+  // Daylight refuses SAFARI_PROFILE at startup, the only mode that has the action, so the tool's
+  // description does not offer it (nor tab receipts, which only the extension issues).
+  const description = JSON.parse(tool.match(/"safari_run_script",\n {2}("(?:[^"\\]|\\.)*")/)[1]);
+  assert.doesNotMatch(description, /clickAndOpenPopup|receipt/i);
 });
 
 test("MAIN-world popup capture clicks once, captures the exact URL, and restores window.open", () => {

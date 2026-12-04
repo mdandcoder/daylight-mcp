@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Safari MCP — postinstall: codesign helper + welcome message
-// Skipped silently in CI and when stdout is not a TTY (npm install in scripts).
+// Daylight — postinstall: codesign helper + next steps
+// The message is skipped in CI and with DAYLIGHT_SILENT_INSTALL=1 (or safari-mcp's SAFARI_MCP_SILENT_INSTALL=1).
 
 const path = require("path");
 const { execFileSync, spawnSync } = require("child_process");
@@ -12,25 +12,18 @@ const c = {
   dim: "\x1b[2m",
   cyan: "\x1b[36m",
   yellow: "\x1b[33m",
-  magenta: "\x1b[35m",
-  green: "\x1b[32m",
-  red: "\x1b[31m",
 };
 
-// Re-sign safari-helper with a stable identifier so macOS Accessibility approval persists.
-// The package ships with an adhoc-signed binary whose codesign Identifier is a one-off hash
-// (e.g. `safari-helper-555549441c166aa237e130ddbe3d95629266ecaf`). macOS TCC keys grants by
-// that identifier, so a fresh npm install or rebuild silently invalidates any previously-granted
-// Accessibility approval — the helper keeps running but CGEvent injections to non-frontmost Safari
-// windows stop reaching WebKit content (no isTrusted click events fire on the page).
-// Re-signing here with the fixed identifier `com.achiya-automation.safari-mcp` keeps the grant
-// stable across installs.
-const STABLE_ID = "com.achiya-automation.safari-mcp";
+// Re-sign daylight-helper with the identifier it ships with, `daylight-mcp.helper`, when a build gave it
+// another one (a bare swiftc signs with a one-off identifier such as
+// `daylight-helper-555549441c166aa237e130ddbe3d95629266ecaf`); safari_doctor checks it. No permission depends
+// on its identifier: macOS checks Accessibility, Automation and Screen Recording for the app your MCP client
+// runs in (Terminal, your editor or the agent app), never for the helper. Under launchd they go to node, and
+// to the helper too if a check still fails (safari_doctor shows which).
+const STABLE_ID = "daylight-mcp.helper";
 function readHelperId(helper) {
   try {
-    // NOTE: the Identifier= line is only emitted with --verbose. Plain `codesign -d`
-    // prints nothing matchable, so the old grep always failed → the early-return never
-    // fired and any verify read came back empty (a false "re-sign failed" signal).
+    // The Identifier= line is only emitted with --verbose, and on stderr.
     const result = spawnSync("codesign", ["-d", "--verbose=2", "--", helper], { encoding: "utf8" });
     const output = (result.stdout || "") + (result.stderr || "");
     const match = output.split("\n").find((l) => l.startsWith("Identifier="));
@@ -39,58 +32,51 @@ function readHelperId(helper) {
 }
 function ensureCodesign() {
   if (process.platform !== "darwin") return;
-  const helper = path.join(__dirname, "..", "safari-helper");
+  const helper = path.join(__dirname, "..", "daylight-helper");
   if (!fs.existsSync(helper)) return;
   try {
     // Check current identifier; only re-sign if it doesn't already match.
     const current = readHelperId(helper);
     if (current.includes(STABLE_ID)) return;
-    const entitlements = path.join(__dirname, "..", "safari-helper.entitlements");
+    const entitlements = path.join(__dirname, "..", "daylight-helper.entitlements");
     const codesignArgs = ["-s", "-", "-f", "--identifier", STABLE_ID];
     if (fs.existsSync(entitlements)) codesignArgs.push("--entitlements", entitlements);
     codesignArgs.push(helper);
-    // NOTE: do NOT swallow codesign's stderr (the old `2>/dev/null` hid real failures).
     execFileSync("codesign", codesignArgs, { stdio: ["ignore", "ignore", "pipe"] });
-    // Verify the re-sign actually took. A SILENT failure here is the #1 cause of native
-    // clicks "succeeding" while never reaching the page — the Accessibility grant is keyed
-    // to the identifier, so a wrong/unstable identifier breaks it invisibly. Make it loud.
+    // Verify the re-sign actually took, and say so when it did not.
     const after = readHelperId(helper);
     if (!after.includes(STABLE_ID)) {
       process.stderr.write(
-        `\n${c.yellow}⚠ Safari MCP: could not re-sign safari-helper with the stable identifier.${c.reset}\n` +
+        `\n${c.yellow}⚠ Daylight: could not re-sign daylight-helper with the stable identifier.${c.reset}\n` +
         `  Now: ${after || "(unknown)"}\n` +
-        `  Native clicks may silently fail. Fix:\n` +
-        `  ${c.dim}codesign -s - -f --identifier ${STABLE_ID} --entitlements safari-helper.entitlements "${helper}"${c.reset}\n` +
-        `  then re-grant Accessibility, and run safari_doctor to verify.\n`
+        `  The helper still runs, and no permission depends on it. To match the shipped build:\n` +
+        `  ${c.dim}codesign -s - -f --identifier ${STABLE_ID} --entitlements daylight-helper.entitlements "${helper}"${c.reset}\n` +
+        `  then run the safari_doctor tool to verify.\n`
       );
     }
   } catch (e) {
     process.stderr.write(
-      `\n${c.yellow}⚠ Safari MCP: codesign step failed${c.reset} — ${(e.message || "").split("\n")[0]}\n` +
-      `  The binary still runs ad-hoc-signed, but the macOS Accessibility grant may not persist across installs.\n` +
-      `  Run safari_doctor after install to check; re-sign manually if needed.\n`
+      `\n${c.yellow}⚠ Daylight: codesign step failed${c.reset} — ${(e.message || "").split("\n")[0]}\n` +
+      `  The helper still runs ad-hoc signed, and no permission depends on its identifier.\n` +
+      `  The safari_doctor tool shows its signature; re-sign manually if you want it to match the shipped build.\n`
     );
   }
 }
 ensureCodesign();
 
-if (process.env.CI || process.env.SAFARI_MCP_SILENT_INSTALL === "1") process.exit(0);
+if (process.env.CI || process.env.DAYLIGHT_SILENT_INSTALL === "1" || process.env.SAFARI_MCP_SILENT_INSTALL === "1") process.exit(0);
 
 const msg = `
-${c.bold}${c.cyan}🦁 Safari MCP installed${c.reset} ${c.dim}— native browser tools for AI agents${c.reset}
+${c.bold}${c.cyan}Daylight installed${c.reset} ${c.dim}— your real Safari for AI agents, with a visible overlay${c.reset}
 
 ${c.bold}Next steps:${c.reset}
   1. Enable Safari → Settings → Developer → ${c.yellow}Allow JavaScript from Apple Events${c.reset}
   2. Add to your MCP client config:
-     ${c.dim}{ "mcpServers": { "safari": { "command": "npx", "args": ["safari-mcp"] } } }${c.reset}
-  3. ${c.bold}For native_click / native_keyboard${c.reset} (no focus stealing):
-     System Settings → Privacy & Security → ${c.yellow}Accessibility${c.reset} ${c.dim}(macOS 27: Device Control and Data Access)${c.reset} → add
-     ${c.dim}node_modules/safari-mcp/safari-helper${c.reset} ${c.dim}(or the global install path)${c.reset}
-
-${c.bold}${c.magenta}⭐ Found this useful?${c.reset} A star helps others discover it:
-   ${c.cyan}https://github.com/achiya-automation/safari-mcp${c.reset}
-
-${c.dim}Docs · Examples · Issues → github.com/achiya-automation/safari-mcp${c.reset}
+     ${c.dim}{ "mcpServers": { "daylight": { "command": "npx", "args": ["-y", "daylight-mcp"] } } }${c.reset}
+  3. ${c.bold}For the native_* tools${c.reset}: allow ${c.yellow}Accessibility${c.reset} in System Settings → Privacy & Security
+     for the app your MCP client runs in (Terminal, your editor or the agent app), not for daylight-helper.
+     Under launchd, allow it for node, and for daylight-helper too if native input still fails;
+     the safari_doctor tool shows which check fails.
 `;
 
 try { process.stdout.write(msg); } catch { /* ignore */ }

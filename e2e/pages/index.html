@@ -1,0 +1,22 @@
+<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; require-trusted-types-for 'script'">
+<title>Edge cases</title><link rel="stylesheet" href="hostile.css"></head>
+<body>
+<h1>Hostile page</h1>
+<div class="row"><span class="promo">Buy now offers and much more text around it</span> <button id="buy">Buy now</button></div>
+<label for="pw">Password</label> <input id="pw" type="password" autocomplete="current-password">
+<input name="dup" hidden><input name="dup" id="dupv" placeholder="Visible copy">
+<button id="tmp">Temp button</button>
+<input id="email" type="email" placeholder="Email">
+<div class="dark"><button id="darkbtn">Dark button</button></div>
+<x-widget id="wid"></x-widget>
+<iframe id="fr" src="frame.html" width="400" height="120"></iframe>
+<button id="openDlg">Open dialog</button>
+<dialog id="dlg"><p>Modal</p><button id="inDlg">Inside dialog</button></dialog>
+<div class="spacer"></div>
+<button id="far">Far away button</button>
+<p><button id="archive">Archive all</button></p>
+<p><label id="sendlab"><input type="checkbox" id="sendcb"> Send me updates</label></p>
+<p><button id="iconbtn"><i aria-hidden="true" style="font-style:normal">trending_up</i> Performance</button></p>
+<script src="page.js"></script>
+</body></html>

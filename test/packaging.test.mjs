@@ -8,6 +8,8 @@
  * relative imports, and asserts each target is covered by `files` — catching the whole class
  * of "imported but not shipped", not just this one file.
  *
+ * And the docs README links to for detail (SECURITY.md holds Stop's limits) ship too: they were left out.
+ *
  * Run:  node --test test/packaging.test.mjs
  */
 import assert from "node:assert";
@@ -62,4 +64,12 @@ test("every relative import in a published JS file is also published", () => {
     }
   }
   assert.deepEqual(missing, [], `unpublished imports:\n${missing.join("\n")}`);
+});
+
+test("the docs README sends package readers to for Stop's limits and for the changes are published with it", () => {
+  const readme = readFileSync(join(root, "README.md"), "utf8");
+  for (const doc of ["SECURITY.md", "CHANGELOG.md"]) {
+    assert.ok(readme.includes(`](${doc}`), `README no longer links ${doc}`);
+    assert.ok(isPublished(doc), `README links ${doc}, which is not in files[]`);
+  }
 });

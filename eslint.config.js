@@ -29,15 +29,15 @@ export default [
     languageOptions: { globals: { ...globals.browser } },
   },
   {
-    // The Xcode app's Safari extension resources run in a page context, not Node.
-    files: ["xcode/**/Resources/*.js"],
-    languageOptions: { globals: { ...globals.browser, browser: "readonly", webkit: "readonly" } },
+    // Daylight: the overlay's page functions run in the page (serialized with toString()).
+    files: ["visual-cursor.mjs"],
+    languageOptions: { globals: { ...globals.browser } },
   },
   {
     files: ["**/*.cjs"],
     languageOptions: { sourceType: "commonjs", globals: { ...globals.node } },
   },
   {
-    ignores: ["node_modules/**", "extension/**", "*.swift", "safari-helper"],
+    ignores: ["node_modules/**", "extension/**", "*.swift", "daylight-helper"],
   },
 ];

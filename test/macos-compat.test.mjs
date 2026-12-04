@@ -9,8 +9,10 @@
  * Run:  node --test test/macos-compat.test.mjs
  */
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { macosCompatNote } from "../safari.js";
+import { test, after } from "node:test";
+import { macosCompatNote, cleanupHelper } from "../safari.js";
+// safari.js starts its native helper when it loads; stop it, or this file never ends.
+after(cleanupHelper);
 
 test("macOS 26+ is flagged risky and references issue #29", () => {
   const r = macosCompatNote("26.5");

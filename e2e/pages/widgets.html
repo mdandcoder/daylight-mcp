@@ -1,0 +1,36 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Widgets</title>
+<style>
+ body{font:14px system-ui;margin:0}
+ main{display:block;min-height:1600px;padding:20px}
+ .sw{position:relative;display:inline-block;width:58px;height:38px}
+ .sw input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;z-index:1;cursor:pointer}
+ .sw .track{position:absolute;inset:12px 8px;border-radius:7px;background:#999}
+ .cc{position:relative;padding-left:24px}
+ .cc input{position:absolute;left:0;top:2px;opacity:0;z-index:-1}
+ .cc label::before{content:"";position:absolute;left:0;top:2px;width:16px;height:16px;border:1px solid #333}
+ #trap{position:absolute;left:30%;width:40%;top:700px;height:240px}
+</style></head>
+<body>
+<main id="main" tabindex="-1">
+ <p><button id="count">Count</button> <button id="toggle" aria-expanded="false">Toggle panel</button></p>
+ <ul style="list-style:none;padding:0;margin:0"><li role="menuitem" tabindex="-1" id="inlineprof" style="display:inline-block;font-size:11px">My profile</li></ul>
+ <p><button id="openmenu">Account</button></p>
+ <div id="mbackdrop" style="display:none;position:fixed;inset:0;z-index:10;background:rgba(0,0,0,.05)"></div>
+ <ul id="pmenu" role="menu" style="display:none;position:fixed;top:40px;left:300px;z-index:11;margin:0;background:#fff;border:1px solid #999;list-style:none;padding:8px"><li role="menuitem" tabindex="-1" id="menuprof" style="padding:10px 40px">My profile</li></ul>
+ <p><span class="sw"><input type="checkbox" id="sw" aria-label="Wifi"><span class="track"></span></span></p>
+ <p class="cc"><input type="checkbox" id="cc"><label for="cc">Remember me</label></p>
+ <p><input id="combo" role="combobox" aria-autocomplete="list" placeholder="Country"></p>
+ <form id="sf"><input name="x" value="1"><div id="rwrap"><button id="apply" type="submit">Apply</button></div></form>
+ <div id="rlabelwrap"><label><input type="checkbox" id="rcb"> Notify me</label></div>
+ <div id="card">Open details</div>
+ <form id="pf"><input name="y" value="2"><button id="go2">Search</button></form>
+ <details id="det"><summary id="sum">More options</summary><p>Hidden</p></details>
+ <p><label id="agel">Age</label> <span id="agebox" role="combobox" tabindex="0" aria-labelledby="agel" style="display:inline-block;min-width:120px;padding:8px;border:1px solid #999"><span aria-hidden="true">&#8203;</span></span></p>
+ <div><select id="nsel"><option>Alpha</option><option>Beta</option></select>
+  <ul role="listbox" style="list-style:none;padding:0"><li role="option" id="optbeta" tabindex="-1" style="padding:14px 80px">Beta</li></ul></div>
+ <button id="trap">Trap</button>
+ <button id="more1" style="position:absolute;top:1500px;left:20px;padding:0">More</button>
+ <p><button id="more2" style="padding:20px 40px">More</button></p>
+</main>
+<script src="widgets.js"></script>
+</body></html>

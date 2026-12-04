@@ -46,7 +46,7 @@ import { join } from "node:path";
 import vm from "node:vm";
 import { answerCloseByMarker, answerMarkerScan, answerTabScript, isCloseByMarker, isMarkerScan, isTabScript } from "./fake-safari-scripts.mjs";
 
-// ownership-state.js persists to ~/.safari-mcp — point HOME at a throwaway dir first.
+// ownership-state.js persists to ~/.daylight-mcp — point HOME at a throwaway dir first.
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-proof-"));
 process.env.HOME = tmpHome;
 const own = await import("../ownership-state.js");
@@ -234,6 +234,8 @@ function loadSafari(window, id = "sess0001") {
 // The receipt helpers, the tab-ownership sets, extensionOrFallback with its guard, and
 // run_script's batch actions.
 const indexParts = [
+  // These tests drive the extension paths, which run only with the bridge on (Daylight keeps it off).
+  "const _BRIDGE_OFF = false;",
   between(index, "function _originOf(", "\nfunction _isBatchSemanticFailure"),
   between(index, "function _untrackClosedTab(", "\n// Close all MCP-opened tabs on process exit"),
   between(index, "const _noOwnershipCheck = new Set([", "\n// Origin of a URL"),

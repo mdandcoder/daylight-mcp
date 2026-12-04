@@ -37,7 +37,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 
-// ownership-state.js persists to ~/.safari-mcp — point HOME at a throwaway dir first.
+// ownership-state.js persists to ~/.daylight-mcp — point HOME at a throwaway dir first.
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-rotate-"));
 process.env.HOME = tmpHome;
 const own = await import("../ownership-state.js");
@@ -248,6 +248,8 @@ function fakeSafari() {
 // ---------- index.js, for real ----------
 
 const indexParts = [
+  // These tests drive the extension paths, which run only with the bridge on (Daylight keeps it off).
+  "const _BRIDGE_OFF = false;",
   between(index, "async function _waitForVerifiedProfileExtension(", "\n// ========== EXTENSION BRIDGE"),
   between(index, "function _untrackClosedTab(", "\n// Close all MCP-opened tabs on process exit"),
   between(index, "const _noOwnershipCheck = new Set([", "\n// Origin of a URL"),

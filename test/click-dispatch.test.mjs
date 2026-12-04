@@ -108,19 +108,24 @@ test("CLICK: preventDefault suppresses the forced navigation (dialog/SPA route s
   );
 });
 
-test("CLICK: an unclaimed anchor still navigates (the fix must not break plain links)", () => {
+// Daylight: mcpClick no longer assigns location.href after the click. Safari's dispatched click
+// follows the link by itself (measured), so the assignment loaded every link twice, sent the tab
+// after a target=_blank link that had already opened its own tab, and fetched downloads again.
+// jsdom does not follow a dispatched click from a node inside the link, so what is pinned here is
+// that mcpClick adds no navigation of its own, and that click() is told a page is loading.
+test("CLICK: an unclaimed anchor is left to the browser's own link handling and reported as a navigation", () => {
   const { window, navAttempts } = domWithHelpers(
     `<a href="/target" id="link"><div data-leaf>Plain link</div></a>`
   );
   const link = window.document.getElementById("link");
-  // No handler at all — nobody claims the click, so the anchor must still be followed.
+  let reached = false;
+  link.addEventListener("click", (e) => { reached = !e.defaultPrevented; });
 
   window.mcpClick(link);
 
-  assert.ok(
-    navAttempts.length > 0,
-    "an unclaimed anchor must still navigate — the guard must not swallow ordinary links"
-  );
+  assert.ok(reached, "the click reaches the link, unprevented, so the browser follows it");
+  assert.deepEqual(navAttempts, [], "mcpClick must not navigate a second time on its own");
+  assert.equal(window.__mcpLastClick && window.__mcpLastClick.nav, true, "click() must hear that a page is loading");
 });
 
 // A checkbox whose label wraps a link (a consent line with a policy link): the label's

@@ -32,11 +32,12 @@ import { readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import vm from "node:vm";
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   answerCloseByMarker, answerMarkerScan, answerTabScript, isCloseByMarker, isMarkerScan, isTabScript, scriptWindowRef,
 } from "./fake-safari-scripts.mjs";
 
-// ownership-state.js persists to ~/.safari-mcp — point HOME at a throwaway dir first.
+// ownership-state.js persists to ~/.daylight-mcp — point HOME at a throwaway dir first.
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-proof-"));
 process.env.HOME = tmpHome;
 const own = await import("../ownership-state.js");
@@ -258,7 +259,7 @@ function loadSafari(browser) {
     execFileAsync: async (_cmd, [file]) => ({ stdout: String((await browser.run(files.get(file))) ?? "") }),
     tmpdir: () => "/tmp", join: (...parts) => parts.join("/"),
     _helperGetFrontApp: async () => null, restoreFocusIfStolen: async () => {}, _focusGuardActive: false,
-    _pinnedWindowOverride: null,
+    AsyncLocalStorage,
   };
   const safari = new Function(
     ...Object.keys(deps),
@@ -280,6 +281,8 @@ function loadSafari(browser) {
 // The receipt helpers, extensionOrFallback with its ownership guard, and the hook that has the
 // extension mark its tab for safari.js.
 const indexParts = [
+  // These tests drive the extension paths, which run only with the bridge on (Daylight keeps it off).
+  "const _BRIDGE_OFF = false;",
   between(index, "function _originOf(", "\nfunction _isBatchSemanticFailure"),
   between(index, "function _untrackClosedTab(", "\n// Close all MCP-opened tabs on process exit"),
   between(index, "const _nullMeansFailure = new Set([", "\n// run_script action names"),

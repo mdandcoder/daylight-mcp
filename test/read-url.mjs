@@ -25,5 +25,5 @@ try {
     await Promise.race([closeTab().catch(() => {}), new Promise(r => setTimeout(r, 3000))]);
   }
 }
-// Force exit — the safari-helper child keeps the event loop alive otherwise.
+// Force exit — the daylight-helper child keeps the event loop alive otherwise.
 process.exit(process.exitCode || 0);

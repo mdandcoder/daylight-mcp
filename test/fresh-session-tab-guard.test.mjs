@@ -9,7 +9,7 @@
  * fallback, did not:
  *   1. _assertTabOwnership() asked whether a tab had been opened yet of _ownedTabURLs and
  *      _openedTabs. Both are process-wide, and _ownedTabURLs is loaded from the machine-wide
- *      ~/.safari-mcp/owned-tabs.json, so any session's tab counted: another client of the
+ *      ~/.daylight-mcp/owned-tabs.json, so any session's tab counted: another client of the
  *      daemon, another stdio process, the session itself before a reconnect or restart. It then
  *      checked the session's current tab only if it had one, and a session that never opened or
  *      claimed a tab has none.
@@ -39,7 +39,7 @@ import {
   answerCloseByMarker, answerCreationScript, answerMarkerScan, answerTabScript, isCloseByMarker, isMarkerScan, isTabScript,
 } from "./fake-safari-scripts.mjs";
 
-// ownership-state.js persists to ~/.safari-mcp — point HOME at a throwaway dir first.
+// ownership-state.js persists to ~/.daylight-mcp — point HOME at a throwaway dir first.
 const tmpHome = mkdtempSync(join(tmpdir(), "smcp-fresh-"));
 process.env.HOME = tmpHome;
 const own = await import("../ownership-state.js");
@@ -239,6 +239,8 @@ function loadSafari(window) {
 // The receipt helpers, the tab tracking (the per-session cap, a close forgetting its tab, shutdown
 // cleanup), the tab-ownership sets, run_script's batch actions, and extensionOrFallback with its guard.
 const indexParts = [
+  // These tests drive the extension paths, which run only with the bridge on (Daylight keeps it off).
+  "const _BRIDGE_OFF = false;",
   between(index, "function _originOf(", "\nfunction _isBatchSemanticFailure"),
   between(index, "async function _closeTrackedTab(info) {", "\n// Periodic memory check"),
   between(index, "async function _closeOldestMCPTab(", "\nfunction _startMemoryMonitor("),

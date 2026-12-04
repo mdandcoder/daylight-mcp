@@ -8,9 +8,11 @@
  * Run:  node --test test/evaluate-wrapping.test.mjs
  */
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, after } from "node:test";
 import vm from "node:vm";
-import { _buildEvalExpr, _buildSyncEvalJs } from "../safari.js";
+import { _buildEvalExpr, _buildSyncEvalJs, cleanupHelper } from "../safari.js";
+// safari.js starts its native helper when it loads; stop it, or this file never ends.
+after(cleanupHelper);
 
 test("IIFE scripts pass through unchanged (sync)", () => {
   const r = _buildEvalExpr("(function(){return 1})()");

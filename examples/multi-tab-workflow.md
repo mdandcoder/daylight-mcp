@@ -1,6 +1,6 @@
 # Multi-Tab Workflow
 
-Work with multiple tabs safely, without touching the user's existing tabs. Safari MCP tracks which tabs it opens and auto-closes them when the session ends. This is critical -- the user may have unsaved work, forms in progress, or important page state in their own tabs.
+Work with multiple tabs safely, without touching the user's existing tabs. Daylight tracks which tabs it opens and auto-closes them when the session ends. This is critical -- the user may have unsaved work, forms in progress, or important page state in their own tabs.
 
 ## The golden rule
 
@@ -136,8 +136,8 @@ When you close a tab, higher-numbered tabs shift down. Always re-check if needed
 
 ## Automatic cleanup
 
-Safari MCP automatically tracks tabs opened during a session. When the MCP server process exits (conversation ends, client disconnects), all MCP-opened tabs are closed automatically. There is also a configurable tab limit (default: 6) -- if you open too many tabs, the oldest one is closed to stay within bounds.
+Daylight automatically tracks tabs opened during a session. When the MCP server process exits (conversation ends, client disconnects), all MCP-opened tabs are closed automatically. There is also a configurable tab limit (default: 6) -- if you open too many tabs, the oldest one is closed to stay within bounds.
 
 ## Memory safety
 
-Safari MCP monitors WebKit memory usage. If the WebKit process exceeds the configured limit (default: 3GB), the oldest MCP-opened tab is automatically closed to free memory. User tabs are never touched.
+Daylight monitors WebKit memory usage. If the WebKit process exceeds the configured limit (default: 3GB), the oldest MCP-opened tab is automatically closed to free memory. User tabs are never touched.

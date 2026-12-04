@@ -22,7 +22,7 @@ function withTimeout(promise, timeoutMs, message) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-test("stdio server exits when the client closes stdin", { timeout: 15_000 }, async () => {
+test("stdio server exits when the client closes stdin", { timeout: 15_000 }, async (t) => {
   const child = spawn(process.execPath, ["index.js"], {
     cwd: process.cwd(),
     env: {
@@ -35,6 +35,8 @@ test("stdio server exits when the client closes stdin", { timeout: 15_000 }, asy
     },
     stdio: ["pipe", "pipe", "pipe"],
   });
+  // Also when the test times out, which skips the finally below.
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM"); });
   const exit = once(child, "exit");
   const stderr = [];
   child.stderr.on("data", (chunk) => stderr.push(chunk.toString()));

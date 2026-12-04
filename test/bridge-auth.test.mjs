@@ -5,7 +5,6 @@ import { readFileSync } from "node:fs";
 const server = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 const worker = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
 const content = readFileSync(new URL("../extension/command-content.js", import.meta.url), "utf8");
-const project = readFileSync(new URL("../xcode/Safari MCP/Safari MCP.xcodeproj/project.pbxproj", import.meta.url), "utf8");
 
 test("every Safari polling endpoint is behind the shared bridge token", () => {
   for (const endpoint of ["/poll", "/result", "/connect", "/heartbeat", "/extension-verified", "/verify-profile"]) {
@@ -54,17 +53,15 @@ test("reload handoff is an exact ephemeral capability, never a general worker ta
   assert.match(worker, /verifiedResponse\?\.status === 423/);
 });
 
-test("both signed extension targets embed a private per-install token resource", () => {
-  assert.equal((project.match(/Embed Bridge Authentication \*\//g) || []).length, 4);
-  assert.match(project, /scripts\/embed-bridge-token\.sh/);
-  assert.equal((project.match(/ENABLE_USER_SCRIPT_SANDBOXING = NO;/g) || []).length, 4);
+// (Daylight removed the Xcode app project, which embedded the token as a private resource.)
+test("the extension source carries no bridge token", () => {
   assert.doesNotMatch(worker, /[0-9a-f]{64}/);
 });
 
 test("an empty or malformed bridge-token file can never authenticate", () => {
   assert.match(server, /!\/\^\[0-9a-f\]\{64\}\$\/\.test\(given\)/);
   assert.match(server, /renameSync\(temporaryFile, BRIDGE_TOKEN_FILE\)/);
-  assert.match(server, /throw new Error\(`Could not create a valid Safari MCP bridge token/);
+  assert.match(server, /throw new Error\(`Could not create a valid Daylight bridge token/);
 });
 
 test("the derived wake capability compares only one exact fixed-length token", () => {

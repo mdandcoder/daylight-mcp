@@ -1,16 +1,15 @@
 {
-  "name": "safari-mcp",
-  "version": "2.24.2",
-  "mcpName": "io.github.achiya-automation/safari-mcp",
-  "description": "Safari browser automation for AI agents — native macOS, zero Chrome overhead. 98 tools via AppleScript + JavaScript.",
+  "name": "daylight-mcp",
+  "version": "0.1.0",
+  "description": "MCP server that drives your real Safari on macOS with a visible agent overlay: an arrow on each target, a status pill with the agent's reason, and Stop / Resume on every page. 98 tools.",
   "type": "module",
   "main": "index.js",
   "bin": {
-    "safari-mcp": "cli.js"
+    "daylight-mcp": "index.js"
   },
   "scripts": {
     "start": "node index.js",
-    "test": "node --test --test-force-exit tests/*.test.js test/*.test.mjs",
+    "test": "node --test tests/*.test.js test/*.test.mjs",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
@@ -18,43 +17,28 @@
     "postinstall": "node scripts/postinstall.cjs || true"
   },
   "keywords": [
-    "safari",
     "mcp",
     "mcp-server",
     "model-context-protocol",
     "browser-automation",
+    "safari",
     "macos",
-    "apple",
     "webkit",
-    "claude",
-    "cursor",
     "ai-agent",
-    "applescript",
-    "apple-silicon",
-    "web-automation",
-    "anthropic",
-    "windsurf",
-    "continue-dev",
-    "devtools",
-    "testing",
-    "scraping",
-    "screenshot",
-    "ai-automation"
+    "agent-overlay",
+    "human-in-the-loop",
+    "applescript"
   ],
-  "author": "Achiya Automation <info@achiya-automation.com>",
-  "license": "MIT",
-  "homepage": "https://achiya-automation.com",
-  "funding": {
-    "type": "individual",
-    "url": "https://paypal.me/achiyaC123"
-  },
+  "author": "Daylight contributors",
+  "homepage": "https://github.com/mdandcoder/daylight-mcp#readme",
   "repository": {
     "type": "git",
-    "url": "https://github.com/achiya-automation/safari-mcp.git"
+    "url": "git+https://github.com/mdandcoder/daylight-mcp.git"
   },
   "bugs": {
-    "url": "https://github.com/achiya-automation/safari-mcp/issues"
+    "url": "https://github.com/mdandcoder/daylight-mcp/issues"
   },
+  "license": "MIT",
   "engines": {
     "node": ">=20"
   },
@@ -62,8 +46,8 @@
     "darwin"
   ],
   "files": [
-    "cli.js",
     "index.js",
+    "visual-cursor.mjs",
     "pairing.js",
     "transport.js",
     "response.js",
@@ -81,13 +65,13 @@
     "injected-validators.js",
     "injected-escape.js",
     "sensitive-fields.js",
-    "safari-helper",
-    "safari-helper.entitlements",
-    "safari-helper.swift",
-    "extension/",
-    "glama.json",
+    "daylight-helper",
+    "daylight-helper.entitlements",
+    "daylight-helper.swift",
     "LICENSE",
     "README.md",
+    "SECURITY.md",
+    "CHANGELOG.md",
     "scripts/postinstall.cjs"
   ],
   "dependencies": {

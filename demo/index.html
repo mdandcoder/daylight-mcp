@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workspace settings · Northwind</title>
+<!-- Demo page for the Daylight video. Northwind is a made-up company; every value on this page is made up. -->
+<style>
+  :root { color-scheme: light; --ink: #0f172a; --muted: #64748b; --line: #e2e8f0; --bg: #f8fafc; --accent: #0f172a; --danger: #dc2626; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body { font: 17px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); overflow: hidden; }
+  header { display: flex; align-items: center; gap: 12px; height: 52px; padding: 0 32px; background: #fff; border-bottom: 1px solid var(--line); }
+  .logo { width: 28px; height: 28px; border-radius: 8px; background: #1e293b; display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 15px; }
+  header b { font-size: 17px; letter-spacing: -0.01em; }
+  main { max-width: 900px; margin: 0 auto; padding: 18px 32px 0; }
+  h1 { font-size: 26px; line-height: 1.2; margin: 0 0 14px; letter-spacing: -0.015em; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 16px 22px; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  .row + .row { margin-top: 10px; }
+  label { display: block; font-weight: 600; font-size: 14px; margin: 0 0 5px; }
+  input[type=text], input[type=email], select { width: 100%; height: 42px; padding: 0 12px; border: 1px solid #cbd5e1; border-radius: 9px; font: inherit; color: var(--ink); background: #fff; }
+  select { appearance: none; background-image: linear-gradient(45deg, transparent 50%, #64748b 50%), linear-gradient(135deg, #64748b 50%, transparent 50%); background-position: calc(100% - 18px) 18px, calc(100% - 13px) 18px; background-size: 5px 5px; background-repeat: no-repeat; }
+  .check { display: flex; align-items: center; gap: 10px; margin: 12px 0 0; font-weight: 500; font-size: 16px; }
+  .check input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+  .actions { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
+  button { font: inherit; font-size: 15px; font-weight: 600; height: 40px; padding: 0 16px; border-radius: 9px; border: 1px solid transparent; cursor: pointer; }
+  .primary { background: var(--accent); color: #fff; }
+  .ghost { background: #fff; border-color: #cbd5e1; color: var(--ink); }
+  #toast { margin-left: 8px; font-weight: 600; font-size: 15px; color: #15803d; opacity: 0; }
+  #toast.on { opacity: 1; }
+  .danger { margin-top: 12px; display: flex; align-items: center; gap: 18px; border-color: #fecaca; padding: 12px 22px; }
+  .danger div { flex: 1; }
+  .danger h2 { font-size: 16px; margin: 0; color: var(--danger); }
+  .danger p { margin: 2px 0 0; color: var(--muted); font-size: 14px; }
+  .del { background: #fff; color: var(--danger); border-color: #fca5a5; }
+</style>
+</head>
+<body>
+<header>
+  <span class="logo">N</span><b>Northwind</b>
+</header>
+<main>
+  <h1>Workspace settings</h1>
+  <form class="card" onsubmit="event.preventDefault(); say('Changes saved');">
+    <div class="row">
+      <div><label for="wsname">Workspace name</label><input id="wsname" type="text" value="My workspace" autocomplete="off"></div>
+      <div><label for="email">Contact email</label><input id="email" type="email" placeholder="name@example.com" autocomplete="off"></div>
+    </div>
+    <div class="row">
+      <div><label for="plan">Plan</label><select id="plan"><option>Free</option><option>Pro</option><option>Team</option></select></div>
+      <div><label for="tz">Time zone</label><select id="tz"><option>UTC</option><option>Europe/Berlin</option><option>America/New_York</option></select></div>
+    </div>
+    <label class="check"><input type="checkbox" id="weekly"> Send me a weekly summary</label>
+    <div class="actions">
+      <button class="primary" type="submit">Save changes</button>
+      <button class="ghost" type="button" onclick="say('Export started')">Export data</button>
+      <span id="toast" role="status"></span>
+    </div>
+  </form>
+  <section class="card danger">
+    <div><h2>Delete workspace</h2><p>Removes every project and member. This cannot be undone.</p></div>
+    <button class="del" type="button" onclick="say('Workspace deleted', true)">Delete workspace</button>
+  </section>
+</main>
+<script>
+  function say(text, bad) {
+    var t = document.getElementById('toast');
+    t.textContent = (bad ? '' : '✓ ') + text;
+    t.style.color = bad ? '#dc2626' : '#15803d';
+    t.classList.add('on');
+    clearTimeout(t._h);
+    t._h = setTimeout(function () { t.classList.remove('on'); }, 2600);
+  }
+</script>
+</body>
+</html>

@@ -19,7 +19,7 @@
  * Run:  node --test test/evaluate-at-most-once.test.mjs
  */
 import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
@@ -30,6 +30,19 @@ const COMMAND_CONTENT = extensionFile("command-content.js");
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// The timers the extension's code and the fake pages start. Its budget timers (25 s and more) outlive
+// the tests, and kept this file running half a minute after its last one: the after hook clears them.
+const timers = new Set();
+const tracked = {
+  setTimeout: (fn, ms, ...args) => {
+    const t = setTimeout(() => { timers.delete(t); fn(...args); }, ms);
+    timers.add(t);
+    return t;
+  },
+  clearTimeout: (t) => { timers.delete(t); clearTimeout(t); },
+};
+after(() => { for (const t of timers) clearTimeout(t); timers.clear(); });
 
 /** Every top-level function and one-line const of background.js, by name. */
 const TOP_LEVEL = new Map();
@@ -64,10 +77,10 @@ function extensionEvaluate(browser) {
   const evaluateCase = background.slice(start, end);
   const provided = ["getActiveTab", "resolveFrameId"];
   const handle = new Function(
-    "browser", ...provided,
+    "browser", ...provided, "setTimeout", "clearTimeout",
     `${dependencies(evaluateCase, provided)}
     return async (tabId, targetTab, payload) => { switch ("evaluate") {\n${evaluateCase}\n} };`
-  )(browser, async () => ({ id: 1 }), async () => 0);
+  )(browser, async () => ({ id: 1 }), async () => 0, tracked.setTimeout, tracked.clearTimeout);
   return (script) => handle(1, { id: 1, url: "https://page.test/compose" }, { script });
 }
 
@@ -92,7 +105,7 @@ function fakePage({ injection = "answers", mainBridge = true, evalRefused = fals
   const document = new EventTarget();
 
   const world = (name, globals) => {
-    const w = vm.createContext({ Event, EventTarget, setTimeout, clearTimeout, crypto, console, ...globals });
+    const w = vm.createContext({ Event, EventTarget, ...tracked, crypto, console, ...globals });
     // Inside the context `window` is the context's own global, not the sandbox object.
     const self = vm.runInContext("globalThis", w);
     w.window = w;

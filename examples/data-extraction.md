@@ -1,6 +1,6 @@
 # Data Extraction
 
-Extract structured data from any web page: tables, links, meta tags, images, and arbitrary content via JavaScript. Since Safari MCP uses your real browser session, you can extract data from authenticated pages (dashboards, admin panels, analytics) without re-logging in.
+Extract structured data from any web page: tables, links, meta tags, images, and arbitrary content via JavaScript. Since Daylight uses your real browser session, you can extract data from authenticated pages (dashboards, admin panels, analytics) without re-logging in.
 
 ## 1. Extract tables as structured JSON
 
@@ -69,21 +69,21 @@ Get everything search engines and social platforms see: title, description, Open
 **Expected output:**
 ```json
 {
-  "title": "Safari MCP - Browser Automation for AI Agents",
-  "description": "98 tools for native Safari automation...",
-  "canonical": "https://example.com/safari-mcp",
+  "title": "Northwind Mugs - Handmade Ceramics",
+  "description": "Handmade mugs and bowls, fired in small batches...",
+  "canonical": "https://example.com/mugs",
   "og": {
-    "og:title": "Safari MCP",
-    "og:description": "Native browser automation...",
+    "og:title": "Northwind Mugs",
+    "og:description": "Handmade mugs and bowls...",
     "og:image": "https://example.com/og-image.png",
     "og:type": "website"
   },
   "twitter": {
     "twitter:card": "summary_large_image",
-    "twitter:title": "Safari MCP"
+    "twitter:title": "Northwind Mugs"
   },
-  "jsonLd": [{ "@type": "SoftwareApplication", "name": "Safari MCP" }],
-  "alternates": [{ "hrefLang": "he", "href": "https://example.com/he/" }]
+  "jsonLd": [{ "@type": "Product", "name": "Northwind Mug" }],
+  "alternates": [{ "hrefLang": "de", "href": "https://example.com/de/mugs" }]
 }
 ```
 
@@ -136,7 +136,7 @@ Get the readable text content of a page, useful for summarization or content ana
 
 ## 7. Combine extraction with authenticated access
 
-The real power: extract data from pages that require login. Since Safari MCP uses your actual browser session, you can scrape dashboards you are already logged into.
+The real power: extract data from pages that require login. Since Daylight uses your actual browser session, you can scrape dashboards you are already logged into.
 
 ```json
 // Google Search Console -- already logged in via Safari

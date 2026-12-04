@@ -27,7 +27,7 @@ const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 
 async function freshModule() {
   // A cache-busting query gives each test its own module state without touching the
-  // real ~/.safari-mcp file between assertions.
+  // real ~/.daylight-mcp file between assertions.
   return import(new URL(`../ownership-state.js?adopt-test=${Math.random()}`, import.meta.url));
 }
 
@@ -77,7 +77,7 @@ test("safari_doctor reports the flag state either way", () => {
   // level: "why did it touch my tab" must be answerable from doctor rather than from the
   // host's environment (#92, condition 3).
   const safari = readFileSync(new URL("../safari.js", import.meta.url), "utf8");
-  assert.match(safari, /import \{ allowUserTabs \} from "\.\/ownership-state\.js";/);
+  assert.match(safari, /import \{ allowUserTabs(?:, \w+)* \} from "\.\/ownership-state\.js";/);
   assert.match(
     safari,
     /allowUserTabs\(\)\s*\n\s*\? "\u2139\uFE0F Tab adoption \(SAFARI_MCP_ALLOW_USER_TABS\): ON[^"]*"\s*\n\s*: "\u2139\uFE0F Tab adoption \(SAFARI_MCP_ALLOW_USER_TABS\): off \(default\)[^"]*"/,

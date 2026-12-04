@@ -431,19 +431,21 @@ test("native input never takes the user's focus", () => {
   // which reaches a background window: none of that may come back.
   const safari = readFileSync(new URL("../safari.js", import.meta.url), "utf8");
   const between = (a, b) => safari.slice(safari.indexOf(a), safari.indexOf(b, safari.indexOf(a)));
-  const pinned = between("async function _withPinnedTabFronted", "let _pinnedWindowOverride");
+  const pinned = between("async function _withPinnedTabFronted", "\nasync function _nativeClickImpl(");
   assert.ok(!/_helperActivateApp|set index to 1|restoreFocusIfStolen/.test(pinned), "a pinned click must not raise or activate Safari");
   const click = between("async function _nativeClickImpl(", "// ========== NATIVE HOVER");
   assert.ok(/_helperAxDom\(target\.id, "press"\)/.test(click), "the click is an accessibility press");
   assert.ok(!/_helperNativeClick\(/.test(click), "and never a CGEvent click");
   const type = between("async function _nativeTypeImpl(", "export async function nativeKeyboard(");
   assert.ok(/_helperAxDom\(target\.id, "value"/.test(type), "inputs take typed text through the accessibility tree");
-  const monaco = between("mpParsed.hasTextarea", "Monaco(native-paste)");
+  const monaco = between("mpParsed.hasTextarea", "Monaco(native-keys)");
   assert.ok(!/_helperActivateApp|, 0\);/.test(monaco), "the Monaco paste must not activate Safari or use the global tap");
+  // Daylight: the front-window check lives in _assertKeysReachWindow, which native typing asks too.
   const keys = between("function _helperNativeKeyboard(", "async function _helperNativeKeyboardRaw(");
-  assert.ok(/id of front window/.test(keys) && /throw new Error/.test(keys),
+  const reach = between("async function _assertKeysReachWindow(", "\n}\n");
+  assert.ok(/_assertKeysReachWindow\(windowId,/.test(keys) && /id of front window/.test(reach) && /throw new Error/.test(reach),
     "a keystroke goes to Safari's front window, so it is refused when that is not ours");
-  const helper = readFileSync(new URL("../safari-helper.swift", import.meta.url), "utf8");
+  const helper = readFileSync(new URL("../daylight-helper.swift", import.meta.url), "utf8");
   assert.ok(!/frontTabByUrl|realClickAtPoint|axPressInWindow/.test(helper), "the helper's focus-taking click paths stay deleted");
 });
 
@@ -457,7 +459,7 @@ test("native input finds the session's tab in any window of the profile", () => 
   assert.ok(/\(elsewhere \|\| _otherProfileWindows\)\(\)/.test(resolve), "a missed scan falls back to the profile's other windows");
   const fronted = between("async function _withTargetTabFronted(", "// Atomic tab-identity guard");
   assert.ok(/const winRef = win \|\| getTargetWindowRef\(\)/.test(fronted), "the tab is selected in the window it was found in");
-  assert.ok(/_pinnedWindowOverride = \{ winRef/.test(fronted), "and geometry/keyboard measure that window");
+  assert.ok(/\.pinned = \{ winRef/.test(fronted), "and geometry/keyboard measure that window");
   const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
   for (const op of ["native_click", "native_hover", "native_keyboard", "native_type"]) {
     assert.ok(index.includes(`_assertTabOwnership("${op}", _explicitReceipt(args));`), `${op} takes a receipt`);

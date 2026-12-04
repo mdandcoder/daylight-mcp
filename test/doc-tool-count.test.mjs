@@ -13,7 +13,6 @@ import { readFileSync } from "node:fs";
 
 const index = readFileSync(new URL("../index.js", import.meta.url), "utf8");
 const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
-const serverJson = readFileSync(new URL("../server.json", import.meta.url), "utf8");
 const pkg = readFileSync(new URL("../package.json", import.meta.url), "utf8");
 
 const registered = [...index.matchAll(/server\.tool\(\s*\n?\s*"([a-zA-Z_0-9]+)"/g)].map((m) => m[1]);
@@ -95,13 +94,8 @@ test("every prose mention of the tool count agrees with the code", () => {
   const encoded = [...readme.matchAll(/(\d+)%20tools/g)].map((m) => Number(m[1]));
   assert.deepEqual(encoded.filter((n) => n !== TOOL_COUNT), [], "a URL-encoded tool count in the README is stale");
 
-  const alt = readme.match(/alt="Safari MCP Server — (\d+) native browser automation tools/);
-  assert.ok(alt && Number(alt[1]) === TOOL_COUNT, "the social-preview alt text states a stale tool count");
-
-  // server.json is what the MCP Registry publishes, so a stale count there reaches every
-  // directory that ingests the registry rather than only readers of this repo.
-  const registryDesc = serverJson.match(/(\d+) tools/);
-  assert.ok(registryDesc && Number(registryDesc[1]) === TOOL_COUNT, "server.json states a stale tool count");
+  // (Daylight's README has no social-preview image, so upstream's alt-text check is gone; and Daylight
+  // ships no server.json: the upstream MCP Registry listing named upstream's package.)
 
   // package.json's description is the npm listing, and it drifted to 97 while server.json
   // was corrected to 98 — the count travels through more than one channel, so checking
@@ -119,22 +113,13 @@ test("the directory manifests, examples page and install banner agree with the c
   // `examples/data-extraction.md` joins the list because its sample `safari_extract_meta`
   // output describes this project's own page, so the number in it reads as a claim. Two
   // files are deliberately left out: `CHANGELOG.md` and `docs/http-transport-design.md`
-  // ("design approved 2026-07-02") state the count as it was on a date they name, the same
-  // reason the other `.launch/*.md` files keep their 80s.
-  // `.launch/manual-submissions.md` is the last of them and the one that bites hardest: its
-  // blurbs are pasted verbatim into third-party directory submissions, so a stale number
-  // there does not sit in the repo, it becomes someone else's listing. mcp.so still shows
-  // "80 tools" today because that is the March 2026 text it was submitted with. The other
-  // `.launch/*.md` files record posts that were actually published and are deliberately
-  // left alone — correcting them would falsify the record of what went out.
+  // ("design approved 2026-07-02") state the count as it was on a date they name.
+  // (Daylight dropped glama.json, mcp.json, .mcp.json and the .launch/ drafts: upstream's
+  // directory listings and launch posts.)
   const files = [
-    "glama.json",
-    "mcp.json",
-    ".mcp.json",
     "examples/README.md",
     "examples/data-extraction.md",
     "scripts/postinstall.cjs",
-    ".launch/manual-submissions.md",
   ];
   const stale = files.flatMap((file) =>
     [...readFileSync(new URL(`../${file}`, import.meta.url), "utf8").matchAll(/\b(\d+) (?:[a-z-]+ ){0,3}tools\b/gi)]

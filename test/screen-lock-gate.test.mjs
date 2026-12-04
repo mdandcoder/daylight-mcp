@@ -15,11 +15,13 @@
  * Run:  node --test test/screen-lock-gate.test.mjs
  */
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, after } from "node:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { assertScreenUnlocked, SCREEN_LOCKED_MSG } from "../safari.js";
+import { assertScreenUnlocked, SCREEN_LOCKED_MSG, cleanupHelper } from "../safari.js";
+// safari.js starts its native helper when it loads; stop it, or this file never ends.
+after(cleanupHelper);
 
 const SOURCE = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "safari.js"), "utf8");
 

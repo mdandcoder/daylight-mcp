@@ -8,12 +8,15 @@
  * Run:  node --test test/transport-http.test.mjs
  */
 import assert from "node:assert";
-import { test } from "node:test";
+import { test, after } from "node:test";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { request } from "node:http";
 import { startTransport, isLoopbackRequest } from "../transport.js";
+import { cleanupHelper } from "../safari.js";
+// safari.js starts its native helper when it loads; stop it, or this file never ends.
+after(cleanupHelper);
 
 function makeStubServer() {
   const server = new McpServer({ name: "safari-mcp-test", version: "0.0.0" });

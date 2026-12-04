@@ -1,85 +1,69 @@
-# Contributing to Safari MCP
+# Contributing to Daylight
 
-Thanks for your interest in contributing! Safari MCP is the only MCP server for Safari, and community contributions help make it better for everyone.
+Thanks for helping. Daylight is a fork of [safari-mcp](https://github.com/achiya-automation/safari-mcp) that adds a visible overlay and a Stop / Resume hold to its Safari automation. Report bugs here, including bugs in code that came from safari-mcp.
 
-## Architecture Overview
-
-The codebase is intentionally simple — two main files:
+## Layout
 
 ```
-safari-mcp/
-├── index.js          # MCP server — tool definitions and request routing
-├── safari.js         # Safari automation — AppleScript + JavaScript engine
-├── xcode/            # Safari Web Extension (optional, for advanced features)
-└── examples/         # Usage examples
+index.js              MCP server: tool definitions and routing
+visual-cursor.mjs     the overlay (arrow, status pill, Stop / Resume), wrapped around the tools
+safari.js             Safari automation: AppleScript, page JavaScript, native input
+mcp-helpers.js        helpers injected into each page (element lookup, clicks)
+daylight-helper.swift the native helper: a long-running AppleScript runner plus accessibility and key input,
+                      and (--stop-button) the menu bar Stop / Resume
+scripts/              postinstall (re-signs the helper), build-helper.sh, contract checks
+test/, tests/         unit tests (node --test)
+e2e/                  end-to-end tests that drive a real Safari
+demo/, media/         the demo page and video
+extension/            safari-mcp's Safari extension, kept unchanged for upstream's unit tests
 ```
 
-**Dual engine design:**
-- **AppleScript + Swift daemon** — always available, handles ~80% of functionality
-- **Safari Extension** (optional) — adds Shadow DOM access, CSP bypass, React state manipulation
-
-## Requirements
-
-- **macOS** (Safari MCP is macOS-only by design)
-- **Node.js 18+**
-- **Safari** with "Allow JavaScript from Apple Events" enabled
+Daylight neither ships nor uses `extension/`, and the extension bridge in `index.js` stays off. Leave both as they are.
 
 ## Setup
 
-```bash
-git clone https://github.com/achiya-automation/safari-mcp.git
-cd safari-mcp
-npm install
-```
+You need macOS 13 or later, Safari, and Node.js 20 or later. Fork the repository on GitHub, clone your fork, and run `npm install` in it.
 
-Enable Safari automation:
-1. Safari > Settings > Advanced > **Show features for web developers** ✓
-2. Safari > Settings > Developer > **Allow JavaScript from Apple Events** ✓
+Then turn on Safari → Settings → Advanced → **Show features for web developers**, and Safari → Settings → Developer → **Allow JavaScript from Apple Events**.
 
-*(Optional)* Build the Safari Extension: open `xcode/Safari MCP/Safari MCP.xcodeproj` and build "Safari MCP (macOS)".
-
-## Running & Testing
+## Run and test
 
 ```bash
-node index.js
+node index.js     # the MCP server on stdio; point an MCP client at it to try a change
+npm test          # unit tests
+npm run lint      # ESLint (CI fails only on no-undef)
+sh e2e/run.sh     # end-to-end tests in your real Safari, see e2e/README.md first
 ```
 
-This starts the MCP server on stdio. Connect it to any MCP client (Claude Code, Cursor, VS Code) to test changes interactively.
+## The native helper
 
-**Manual testing** against a real Safari instance is the current approach. If you'd like to help set up automated tests, see issue [#5](https://github.com/achiya-automation/safari-mcp/issues/5)!
+`daylight-helper` is committed as a prebuilt universal binary (arm64 and x86_64, macOS 13 and later), ad-hoc signed as `daylight-mcp.helper` with `daylight-helper.entitlements`. After changing `daylight-helper.swift`, rebuild it with:
 
-## What We're Looking For
+```bash
+sh scripts/build-helper.sh
+```
 
-Check out issues labeled [`good first issue`](https://github.com/achiya-automation/safari-mcp/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) for beginner-friendly tasks.
+It needs the Swift compiler from Xcode or the Command Line Tools. Do not commit a binary from a bare `swiftc` build: it runs only on Macs like the one that built it, and `test/helper-binary-portability.test.mjs` fails on it.
 
-Areas where help is especially welcome:
-- **Testing** — automated test framework (issue [#5](https://github.com/achiya-automation/safari-mcp/issues/5))
-- **CI improvements** — multi-Node.js version matrix (issue [#6](https://github.com/achiya-automation/safari-mcp/issues/6))
-- **Documentation** — FAQ, more examples, tutorials
-- **New tools** — browser capabilities we haven't covered yet
-- **Bug fixes** — especially cross-macOS-version compatibility
+## Pull requests
 
-## Submitting a PR
+1. Branch from `main` and keep each pull request to one fix or feature.
+2. Add or update a test that fails without your change.
+3. Run `npm test`. If you changed page actions or the overlay, run the end-to-end tests too.
+4. Add an entry under `## [Unreleased]` in `CHANGELOG.md` for anything users can notice. CI asks for one when `index.js`, `safari.js`, `mcp-helpers.js` or `transport.js` change; a maintainer can apply the `skip-changelog` label when nothing user-visible changed.
+5. A new tool needs a row in the README's tool table, with the counts updated. `test/doc-tool-count.test.mjs` checks them.
 
-1. Fork the repo and create a branch from `main`
-2. Make your changes
-3. Test on macOS with a real Safari instance
-4. Describe **what** you changed and **why**
-5. Keep PRs focused — one feature or fix per PR
+## Code style
 
-**Typical PR review time:** 1-2 days.
-
-## Code Style
-
-- Vanilla JavaScript, ESM modules (`import`/`export`)
-- No transpilation, no TypeScript, no bundler
-- Keep dependencies minimal — the project intentionally has very few
-- Comments in English
+- Plain JavaScript ES modules, no build step.
+- Few dependencies. A new one needs a good reason.
+- English in code, comments, commit messages and docs.
+- Keep the overlay's promises: every tool that acts on a page passes the Stop check, the overlay takes no clicks except on its Stop button, typed text reaches the page only as the preview or the length that SECURITY.md describes, `window.__agentUI` exists only in test mode (`DAYLIGHT_TEST_RESUME` or `DAYLIGHT_TEST_UI`), and a failure to draw the overlay never blocks an action; only the user's Stop does.
 
 ## Code of Conduct
 
-This project follows the [Contributor Covenant](CODE_OF_CONDUCT.md). Please read it before participating.
+This project follows the [Contributor Covenant](CODE_OF_CONDUCT.md).
 
-## Questions?
+## Security
 
-Open an [issue](https://github.com/achiya-automation/safari-mcp/issues) or start a [discussion](https://github.com/achiya-automation/safari-mcp/discussions) — we're happy to help!
+Please report vulnerabilities privately, as [SECURITY.md](SECURITY.md) describes, not in an issue.

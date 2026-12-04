@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # שינוי התנהגותי בקוד המקור חייב רשומת CHANGELOG — אחרת התיקון נשלח בלי שאף אחד יראה אותו
+  # A behavioural change in the source needs a CHANGELOG entry, or the fix ships without anyone seeing it
   changelog:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest

@@ -1,0 +1,9 @@
+html{direction:rtl;font-size:62.5%;scroll-behavior:smooth}
+body{transform:translateZ(0);filter:saturate(1.01);margin:0;padding:20px}
+*{box-sizing:content-box!important;font-family:"Comic Sans MS",cursive!important;letter-spacing:3px!important;line-height:3!important}
+div{position:relative!important;opacity:.98!important}
+span{display:inline!important;color:#0a0!important}
+svg,path{fill:#000!important;stroke:#000!important}
+.dark{background:#111;padding:40px}
+.spacer{height:2600px}
+button{font-size:16px}

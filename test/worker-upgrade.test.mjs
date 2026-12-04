@@ -259,7 +259,7 @@ test("the reload prepares the same handoff safari_reload_extension does, and nev
   assert.match(body, /handoff = _prepareReloadHttpWorkerHandoff\(\);/, "without a handoff the extension refuses to reload");
   assert.match(body, /sendToExtension\("reload_extension", \{ reloadHandoff: handoff\.token \}, 30000\)/);
   assert.match(body, /if \(handoff\) _cancelReloadHttpWorkerHandoff\(handoff\);/, "a failed reload gives the handoff back");
-  assert.match(body, /console\.error\(`\[Safari MCP\] reloading worker/, "a failure is logged, not swallowed");
+  assert.match(body, /console\.error\(`\[Daylight\] reloading worker/, "a failure is logged, not swallowed");
   assert.match(body, /\} finally \{\s*_staleReloadInFlight = false;/);
 });
 

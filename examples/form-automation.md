@@ -1,6 +1,6 @@
 # Form Automation
 
-Fill forms, select dropdowns, and submit -- works with plain HTML forms and modern frameworks (React, Vue, Angular, Svelte). Safari MCP uses native value setters and dispatches the correct events so framework state stays in sync.
+Fill forms, select dropdowns, and submit -- works with plain HTML forms and modern frameworks (React, Vue, Angular, Svelte). Daylight uses native value setters and dispatches the correct events so framework state stays in sync. Each field gets the overlay's arrow, and `safari_fill_form` and `safari_fill_and_submit` accept an optional `why` for the status pill.
 
 ## 1. Detect forms on a page
 
@@ -91,7 +91,7 @@ Fill all fields and submit the form in a single operation.
 }
 ```
 
-**Expected output:** All fields filled, form submitted. If `submitSelector` is omitted, Safari MCP auto-detects the submit button.
+**Expected output:** All fields filled, form submitted. If `submitSelector` is omitted, Daylight clicks the first submit button of the form that holds the last filled field. A submit button whose name contains a risky word (Submit, Send, Pay, Confirm...) counts as a risky click: the arrow turns red and waits, so the user can still press Stop.
 
 ## 6. Use snapshot refs for framework-heavy forms
 
@@ -123,7 +123,7 @@ For fields that need keystroke-level input (autocomplete, search-as-you-type):
 { "tool": "safari_click", "arguments": { "selector": "input[type='search']" } }
 
 // Type character by character with events
-{ "tool": "safari_type_text", "arguments": { "text": "safari mcp", "selector": "input[type='search']" } }
+{ "tool": "safari_type_text", "arguments": { "text": "ceramic mugs", "selector": "input[type='search']" } }
 
 // Press Enter to search
 { "tool": "safari_press_key", "arguments": { "key": "Enter" } }

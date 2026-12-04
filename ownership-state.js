@@ -20,7 +20,9 @@ import { findOwnedMatch, pruneExpired, hasDurableReceipt } from "./ownership-mat
 // check instead of having to reopen it. The file is shared by every process on the machine, so it
 // says which pages some session opened, never that the caller has a tab — index.js asks that of
 // the session's own state (_assertTabOwnership).
-export const OWNERSHIP_DIR = join(homedir(), ".safari-mcp");
+// Daylight keeps its own state directory: an installed safari-mcp keeps the same files under ~/.safari-mcp,
+// and sharing them mixed the two servers' records of which pages their agents opened.
+export const OWNERSHIP_DIR = join(homedir(), ".daylight-mcp");
 export const OWNERSHIP_FILE = join(OWNERSHIP_DIR, "owned-tabs.json");
 export const OWNERSHIP_TTL_MS = 30 * 60 * 1000; // 30 minutes — plain URLs (can collide with a user tab)
 // Receipt-bearing tabs (#mcp-tab=<12+ opaque chars>) get a much longer window. The marker is
@@ -86,7 +88,7 @@ export const _openedTabs = new Map();
 
 // ========== TAB OWNERSHIP: prevent operating on user's tabs ==========
 // URLs of tabs opened by the MCP sessions of this process, plus every process's from
-// ~/.safari-mcp/owned-tabs.json, so ownership survives MCP restarts. A tool that modifies a
+// ~/.daylight-mcp/owned-tabs.json, so ownership survives MCP restarts. A tool that modifies a
 // tab (navigate, click, fill, etc.) is refused unless the session's current tab is on one.
 // Being everyone's, the set cannot say whether the caller has a tab at all.
 export const _ownedTabURLs = new Set();

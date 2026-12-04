@@ -1,0 +1,14 @@
+<!doctype html><meta charset="utf-8"><title>MCP alert test</title>
+<body style="font:16px system-ui;padding:40px">
+<button id="inc" style="font-size:20px;padding:10px 20px">Add one</button> <b id="n">0</b>
+<p><input id="txt" style="font-size:18px" placeholder="type here"> <span id="kd">0</span> keys</p>
+<p><textarea id="ta" rows="3" style="font-size:16px"></textarea></p>
+<p><button id="dbl" style="font-size:18px;padding:8px 16px">Double me</button> <span id="dn">0</span> dblclicks, <span id="cn">0</span> clicks</p>
+<script>
+window.__n = 0;
+document.getElementById('inc').onclick = function () { window.__n++; document.getElementById('n').textContent = window.__n; };
+var kd = 0; document.getElementById('txt').addEventListener('keydown', function (e) { if (e.isTrusted) kd++; document.getElementById('kd').textContent = kd; });
+var dn = 0, cn = 0, b = document.getElementById('dbl');
+b.addEventListener('dblclick', function (e) { dn++; document.getElementById('dn').textContent = dn + (e.isTrusted ? ' trusted' : ''); });
+b.addEventListener('click', function () { cn++; document.getElementById('cn').textContent = cn; });
+</script>

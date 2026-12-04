@@ -17,10 +17,6 @@ const BROWSER_EPOCH = "e".repeat(36);
 const manifest = JSON.parse(
   readFileSync(new URL("../extension/manifest.json", import.meta.url), "utf8")
 );
-const xcodeProject = readFileSync(
-  new URL("../xcode/Safari MCP/Safari MCP.xcodeproj/project.pbxproj", import.meta.url),
-  "utf8"
-);
 
 function extractedCanonicalizer() {
   const start = background.indexOf("function _canonicalProfileName(");
@@ -888,17 +884,13 @@ test("profile workers discover separate bridge ports instead of racing for 9224"
   }
 });
 
-test("the isolated command bridge is shipped in both extension targets", () => {
+// (Daylight removed the Xcode app project that packaged both extension targets.)
+test("the manifest loads the isolated command bridge outside the page world", () => {
   const commandEntry = manifest.content_scripts.find((entry) =>
     entry.js.includes("command-content.js")
   );
   assert.ok(commandEntry, "manifest must load the isolated command bridge");
   assert.equal(commandEntry.world, undefined, "command bridge must not run in the MAIN page world");
-  assert.equal(
-    (xcodeProject.match(/command-content\.js in Resources/g) || []).length,
-    4,
-    "the file needs two build-file declarations and one resource entry per platform target"
-  );
 });
 
 test("same-tab link clicks navigate from the worker without losing the command result", () => {

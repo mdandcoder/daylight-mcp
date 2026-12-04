@@ -1,8 +1,8 @@
 name: Unreleased fix
 
-# תיקון שיושב ב-[Unreleased] על main יותר מ-48 שעות = משתמשים עדיין מתקינים את הבאג.
-# החלון שמעניין הוא מהקומיט שמתקן ועד ה-dist-tag שמפיץ, לא גיל ה-PR — ולכן המשקיף
-# הזה יושב אחרי המיזוג, במקום ש-stale-green-pr.yml נעצר.
+# A fix that sits under [Unreleased] on main for more than 48 hours means users still install the bug.
+# The window that matters runs from the fixing commit to the release that ships it, not the PR's age,
+# so this watcher runs after the merge.
 
 on:
   schedule:
@@ -50,7 +50,7 @@ jobs:
             const body = [
               `⏳ \`main\` has carried an unreleased entry in \`CHANGELOG.md\` under \`[Unreleased]\` for **${days} day(s)** (oldest touch ${Math.floor(ageH)}h ago).`,
               '',
-              'CI being green means the fix is *valid*. It does not mean anyone can install it — every `npm i safari-mcp` in this window still gets the old behaviour.',
+              'CI being green means the fix is *valid*. It does not mean anyone can install it — every `npm i daylight-mcp` in this window still gets the old behaviour.',
               '',
               'Cut a release, or move the entry out if it does not warrant one. This issue closes itself once `[Unreleased]` is empty again.',
             ].join('\n');

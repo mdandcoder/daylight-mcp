@@ -1,6 +1,6 @@
 # Network Monitoring
 
-Monitor API calls, inspect request/response details, and mock network responses. Safari MCP intercepts fetch and XMLHttpRequest at the JavaScript level, giving you visibility into every API call a web app makes.
+Monitor API calls, inspect request/response details, and mock network responses. Daylight intercepts fetch and XMLHttpRequest at the JavaScript level, giving you visibility into every API call a web app makes.
 
 ## 1. Quick network overview
 

@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 // AppleScript on a concurrent queue and NSAppleScript — which is not thread-safe — handed
 // a 3-second script the *next* script's result under its own id. Silent cross-talk.
 
-const helper = join(dirname(fileURLToPath(import.meta.url)), "..", "safari-helper");
+const helper = join(dirname(fileURLToPath(import.meta.url)), "..", "daylight-helper");
 const darwin = process.platform === "darwin";
 const skip = !darwin ? "macOS-only binary" : !existsSync(helper) ? "helper not built" : false;
 
@@ -105,7 +105,7 @@ test("every reply echoes the id it was sent with", { skip }, async () => {
 });
 
 // Replies are emitted asynchronously, so a caller that closes stdin right after writing
-// — `echo '{"script":"…"}' | safari-helper`, which is how the AppleScript fallback and
+// — `echo '{"script":"…"}' | daylight-helper`, which is how the AppleScript fallback and
 // every ad-hoc probe invoke it — used to race the daemon's own exit and read nothing at
 // all. Shutdown must drain work that is already running before it exits.
 test("a one-shot invocation still gets its reply after stdin closes", { skip }, async () => {

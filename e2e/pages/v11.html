@@ -1,0 +1,24 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>v11 checks</title>
+<style>body{font:14px system-ui;margin:0;padding:16px} #rows li{height:40px;line-height:40px} .spacer{height:1400px}</style></head>
+<body>
+<form id="hdr"><input name="hq" placeholder="Search site"> <button id="hdrgo">Search</button></form>
+<form id="login" action="v11.html" method="get">
+ <input id="em" name="em" type="email" placeholder="E-mail">
+ <input type="hidden" name="csrf" value="t0k3n">
+ <input id="off" name="off" disabled>
+ <input id="pw" name="pw" type="password" placeholder="Password">
+ <button id="signin">Sign in</button>
+</form>
+<form id="two" action="v11.html" method="get"><input id="t1" name="t1"> <input id="t2" name="t2"> <button type="button" id="save2">Save</button></form>
+<form id="req" action="v11.html" method="get"><input id="reqf" name="reqf" required> <button id="send">Send</button></form>
+<div style="display:none"><input name="dupq" id="dupHidden"></div>
+<input name="dupq" id="dupVisible">
+<input id="last" name="last"> <textarea id="note1"></textarea> <input id="sam">
+<input id="otp" name="otp" autocomplete="one-time-code"> <input id="plain" name="plain"> <input id="natid" name="national_id">
+<select id="sel1"><option value="a">Alpha</option><option value="b">Beta</option></select>
+<p><input type="checkbox" id="cb1"> <button id="spaceBtn">Press me</button> <button id="danger">Delete account</button></p>
+<div class="spacer"></div>
+<ul id="rows" style="list-style:none;padding:0"></ul>
+<div class="spacer"></div>
+<script src="v11.js"></script>
+</body></html>

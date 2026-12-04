@@ -1,5 +1,7 @@
 # HTTP Transport (opt-in) — shared single-instance mode
 
+> This is safari-mcp's design note for the HTTP transport, which Daylight inherits unchanged; "safari-mcp" below means that process. Daylight keeps the extension bridge off, so the parts about the extension host on port 9224 and proxy mode no longer apply. In Daylight each HTTP session has its own Stop state, the per-step Stop check of `safari_run_script` included, while the process's one menu bar item stops and resumes them all, and the sessions' native input steps take turns.
+
 **Status:** design approved 2026-07-02
 **Goal:** let many Claude Code sessions share ONE safari-mcp process instead of spawning one node process per session (~17 → 1). Reduces memory/startup footprint. Opt-in, zero behaviour change when off.
 

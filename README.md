@@ -1,404 +1,198 @@
 <div align="center">
 
-<img src="social-preview.png" alt="Safari MCP Server — 98 native browser automation tools for AI agents on macOS" width="100%">
+# Daylight
 
-<br/>
+**See and stop your AI agent in Safari.**
 
-# 🦁 Safari MCP
+<a href="media/demo.mp4"><img src="media/demo.gif" width="800" alt="Daylight demo: a blue arrow fills a settings form in Safari while a status pill shows each step and the agent's reason. A click on Delete workspace turns the arrow red and waits; the person presses Stop and it never happens. Resume pressed on the page brings a macOS dialog, and the agent goes on only after Resume is chosen there."></a>
 
-**The browser for your coding agent.**
+<sub>25-second demo (<a href="media/demo.mp4">MP4</a> with an AI voiceover; the GIF is silent), recorded on <a href="demo/index.html">demo/index.html</a>, a made-up settings page, with the risky-click wait set to 1.6 s.</sub>
 
-*Your real Safari, logged in — no Chrome, no heat, no headless.*
+<a href="https://github.com/mdandcoder/daylight-mcp/releases/latest/download/daylight.mcpb"><img src="https://img.shields.io/badge/Claude_Desktop-Download-1d1d1f?style=flat-square" alt="Download for Claude Desktop"></a> <a href="https://cursor.com/install-mcp?name=daylight&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsImRheWxpZ2h0LW1jcCJdfQ%3D%3D"><img src="https://img.shields.io/badge/Cursor-Add_to_Cursor-1d1d1f?style=flat-square" alt="Add to Cursor"></a> <a href="https://insiders.vscode.dev/redirect?url=vscode%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522daylight%2522%252C%2522command%2522%253A%2522npx%2522%252C%2522args%2522%253A%255B%2522-y%2522%252C%2522daylight-mcp%2522%255D%257D"><img src="https://img.shields.io/badge/VS_Code-Install-1d1d1f?style=flat-square" alt="Install in VS Code"></a>
 
-[![npm version](https://img.shields.io/npm/v/safari-mcp)](https://www.npmjs.com/package/safari-mcp)
-[![npm downloads](https://img.shields.io/npm/dm/safari-mcp)](https://www.npmjs.com/package/safari-mcp)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![macOS](https://img.shields.io/badge/macOS-only-blue)](https://www.apple.com/macos/)
-[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/achiya-automation/safari-mcp/badge)](https://scorecard.dev/viewer/?uri=github.com/achiya-automation/safari-mcp)
+<sub>One click adds Daylight to your app. Safari needs <a href="#set-up-safari-once">two settings</a> turned on once.</sub>
 
-[Install in VS Code](vscode:mcp/install?%7B%22safari-mcp%22%3A%7B%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22safari-mcp%22%5D%7D%7D) ·
-[VS Code Insiders](https://insiders.vscode.dev/redirect?url=vscode-insiders:mcp/install?%7B%22safari-mcp%22%3A%7B%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22safari-mcp%22%5D%7D%7D) ·
-[Install in Cursor](cursor://anysphere.cursor-deeplink/mcp/install?name=safari-mcp&config=%7B%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22safari-mcp%22%5D%7D)
-
-**98 tools** · **No Chrome/Puppeteer/Playwright needed** · **~5ms per command** · **60% less CPU than Chrome**
-
-[Quick Start](#quick-start) · [All 98 Tools](#tools-98) · [Examples](examples/) · [Why Safari MCP?](#safari-mcp-vs-alternatives) · [Architecture](#architecture) · [Changelog](CHANGELOG.md)
-
-![Safari MCP Demo](https://github.com/achiya-automation/safari-mcp/raw/main/assets/safari-mcp-promo.gif)
+[Install](#install) · [Safety notes](#safety-notes) · [Settings](#settings) · [All 98 Tools](#tools-98) · [How it works](#how-it-works) · [Changelog](CHANGELOG.md)
 
 </div>
 
-## ❌ Without Safari MCP
+Daylight is an MCP server that lets an AI agent use your own Safari on macOS, signed in as you, and shows you every step on the page. Before each click, field or key press, an arrow glides to the target and a status pill says what the agent is doing and why. A Stop button, in the page and in the menu bar, holds the agent until you press Resume.
 
-Your AI agent needs to browse. So it either:
+Daylight is a fork of [safari-mcp](https://github.com/achiya-automation/safari-mcp) and keeps all 98 tools of safari-mcp 2.24.2. It works with any MCP client that can start a local (stdio) server.
 
-- **Spins up Chromium via Playwright** — with no logins, no cookies, no sessions
-- **Uses Chrome DevTools MCP** — and melts your fan running a second browser
-- **Relies on headless scrapers** — blocked by Cloudflare, reCAPTCHA, and bot detection
+## What you see
 
-## ✅ With Safari MCP
+- **An arrow on every target.** Before each click, field or key press, a blue arrow glides there with a label such as "Click: Save changes".
+- **A status pill.** It shows the agent's name, the numbered step and the reason the agent gave (`why`), then ✓ or ✗.
+- **Risky clicks wait.** A Send, Pay or Delete style click turns the arrow red and waits half a second, while Stop still works.
+- **Stop holds everything.** Press Stop in the pill, Esc, or **■ Stop agent** in the menu bar. Every later page action is held until you resume.
+- **Resume is a deliberate step.** Choose **▶ Resume agent** in the menu bar item's menu, or press Resume in the pill: when the agent next acts, a macOS dialog asks you to confirm (its default is "Keep stopped"). A Resume pressed before the server has read your Stop, such as a second click made to be sure, needs the dialog too.
+- **Out of the way.** The overlay stays out of the page's text, snapshots, screenshots and clicks. Secret fields show only their length.
 
-Your AI drives the **Safari you're already logged into** — Gmail, GitHub, Ahrefs, Slack, banking.
+<p align="center"><img src="media/poster.png" width="800" alt="The pill reads: Agent, Click: Delete workspace, may be irreversible, to clean up, next to a Stop button with the pointer on it. A red arrow on the Delete workspace button, labelled ⚠ Click: Delete workspace, waits before it clicks."></p>
 
-Native WebKit. ~60% less CPU. Background operation. 98 tools. One `npx` command. macOS only.
+## Safety notes
 
-> 📰 **Featured on freeCodeCamp:** [How to Connect Your AI Coding Agent to a Browser on macOS](https://www.freecodecamp.org/news/how-to-connect-your-ai-coding-agent-to-a-browser-on-macos/) · [HackerNoon: Reverse-Engineering React, Shadow DOM, and CSP](https://hackernoon.com/i-had-to-reverse-engineer-react-shadow-dom-and-csp-to-automate-safari-without-chrome)
+- **Daylight drives your real, logged-in Safari**, with your cookies and extensions. The agent can do anything you can do on the sites you are signed into, including sending, buying and deleting.
+- **Stop holds the next action.** It cannot undo an action already taken.
+- **Risky-click detection is a heuristic.** It looks for English words, such as send, pay and delete, in the name of the button. It misses buttons in other languages: add their words with [`DAYLIGHT_RISKY_WORDS`](#settings).
+- **`DAYLIGHT_VISUAL=0` removes the Stop hold**, together with the overlay and the risky-click wait.
+- **Never set `DAYLIGHT_TEST_RESUME` or `DAYLIGHT_TEST_UI`.** They exist for tests. Both give page code a handle on the overlay, and the first lets it release a Stop.
+- **The HTTP daemon has no authentication.** With `SAFARI_MCP_HTTP=1`, any program on your Mac that can reach its loopback port can use every tool.
+- **The page can read what the overlay is told**, such as the agent's `why`, the selectors and what is typed into an ordinary field. Agents must never put passwords, codes, card numbers or other private data in `why`.
+- **Not a sandbox.** The overlay and its Stop button run inside the page, beside the page's own scripts, and a hostile page can hide, break or fake them. Such a page's fake Resume click brings the dialog, but it can still make a Stop the server has not read go unseen. On a page you do not trust, use the menu bar Stop.
 
-> 🍎 **Apple ships an official Safari MCP** — `safaridriver --mcp`, first in Safari Technology Preview 247 (July 2026) and in stable Safari since 27.0. It drives an isolated automation session for debugging. safari-mcp drives the **real Safari you're already logged into** — your cookies and sessions, in the background, with 98 tools. See the full comparison below.
+[SECURITY.md](SECURITY.md#what-a-hostile-page-can-still-do) lists exactly what a page can and cannot do.
 
----
+## Install
 
-## Highlights
+### Requirements
 
-- **98 tools** — navigation, clicks, forms, screenshots, network, storage, accessibility, and more
-- **Zero heat** — native WebKit on Apple Silicon, ~60% less CPU than Chrome
-- **Your real browser** — keeps all logins, cookies, sessions (Gmail, GitHub, Ahrefs, etc.)
-- **Background operation** — Safari stays in the background, no window stealing
-- **No browser dependencies** — no Puppeteer, no Playwright, no WebDriver, no Chrome
-- **Persistent process** — reuses a single osascript process (~5ms per command vs ~80ms)
-- **Framework-compatible** — React, Vue, Angular, Svelte form filling via native setters
+- macOS 13 or later, with Safari. Daylight runs only on macOS.
+- Node.js 20 or later. The Claude Desktop download needs none: it runs on the Node.js that comes with Claude Desktop.
 
----
+### Set up Safari once
 
-## In users' own words
+1. Safari → Settings → Advanced: turn on **Show features for web developers**.
+2. Safari → Settings → Developer: turn on **Allow JavaScript from Apple Events**.
 
-Not solicited testimonials — quotes lifted from the public issue tracker, each linked to the thread it came from.
+Both are required: Daylight drives pages with JavaScript sent through Apple Events, and it has no fallback without it.
 
-> "I run multiple Pi sessions/subagents against my normal Safari profile in parallel. **Sharing its cookies and logins is intentional.**"
-> — [@maxim](https://github.com/achiya-automation/safari-mcp/issues/76), on running concurrent agents against a real browser
+### Add Daylight to your MCP client
 
-> "The server has a deliberate tab-ownership model … **the code is careful about this, and for the default case that's the right safety posture.**"
-> — [@turner-moore](https://github.com/achiya-automation/safari-mcp/issues/92), on why the guards refuse to touch your tabs
+**Claude Desktop**
 
-> "Direct local validation from the package: **Safari MCP doctor 6/6.**"
-> — [@jrepp](https://github.com/achiya-automation/safari-mcp/pull/53), who found and fixed a queue-alignment bug in the focus helper
+[Download daylight.mcpb](https://github.com/mdandcoder/daylight-mcp/releases/latest/download/daylight.mcpb) and open it. Claude Desktop shows an install dialog: choose **Install**.
 
----
-
-## Quick Start
-
-### Prerequisites
-
-- macOS (any version with Safari)
-- Node.js 20+
-- Safari → Settings → Advanced → **Show features for web developers** ✓
-- Safari → Settings → Developer → **Allow JavaScript from Apple Events** ✓
-
-### Install (one command)
+**Claude Code**
 
 ```bash
-npx safari-mcp
+claude mcp add daylight -- npx -y daylight-mcp
 ```
 
-That's it — no global install needed. Or install permanently:
+This adds it to the current project. Put `--scope user` before `--` to use it in every project.
+
+**Codex CLI**
 
 ```bash
-npm install -g safari-mcp
+codex mcp add daylight -- npx -y daylight-mcp
 ```
 
-### Configure your MCP client
+Or add it to `~/.codex/config.toml`:
 
-All clients run Safari MCP the same way — `npx safari-mcp`. Pick your editor:
-
-<details>
-<summary><b>Claude Code</b></summary>
-
-```bash
-claude mcp add safari -- npx safari-mcp
+```toml
+[mcp_servers.daylight]
+command = "npx"
+args = ["-y", "daylight-mcp"]
+startup_timeout_sec = 30  # the first start downloads the package
 ```
 
-Or edit `~/.mcp.json`:
+**Cursor**
+
+[Add to Cursor](https://cursor.com/install-mcp?name=daylight&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsImRheWxpZ2h0LW1jcCJdfQ%3D%3D) in one click. Or add it to `~/.cursor/mcp.json` (every project) or `.cursor/mcp.json` (one project):
 
 ```json
 {
   "mcpServers": {
-    "safari": {
+    "daylight": {
       "command": "npx",
-      "args": ["safari-mcp"]
-    }
-  }
-}
-```
-</details>
-
-<details>
-<summary><b>Claude Desktop</b></summary>
-
-Edit `~/Library/Application Support/Claude/claude_desktop_config.json`:
-
-```json
-{
-  "mcpServers": {
-    "safari": {
-      "command": "npx",
-      "args": ["safari-mcp"]
+      "args": ["-y", "daylight-mcp"]
     }
   }
 }
 ```
 
-Restart Claude Desktop after saving.
-</details>
+**VS Code** (GitHub Copilot)
 
-<details>
-<summary><b>Cursor</b></summary>
-
-One-click: [**Install in Cursor**](cursor://anysphere.cursor-deeplink/mcp/install?name=safari-mcp&config=%7B%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22safari-mcp%22%5D%7D)
-
-Or edit `.cursor/mcp.json` in your project:
+[Install in VS Code](https://insiders.vscode.dev/redirect?url=vscode%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522daylight%2522%252C%2522command%2522%253A%2522npx%2522%252C%2522args%2522%253A%255B%2522-y%2522%252C%2522daylight-mcp%2522%255D%257D) in one click. Or run **MCP: Add Server** from the Command Palette, choose **Command (stdio)**, enter `npx -y daylight-mcp` and name it `daylight`. Choose **Global > Copilot Global** to use it in every workspace. Or write it by hand in `~/.copilot/mcp-config.json` (every workspace) or in `.mcp.json` at the workspace root:
 
 ```json
 {
   "mcpServers": {
-    "safari": {
-      "command": "npx",
-      "args": ["safari-mcp"]
-    }
-  }
-}
-```
-</details>
-
-<details>
-<summary><b>VS Code / VS Code Insiders</b></summary>
-
-One-click: [**Install in VS Code**](vscode:mcp/install?%7B%22safari-mcp%22%3A%7B%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22safari-mcp%22%5D%7D%7D)
-
-Or edit `.vscode/mcp.json`:
-
-```json
-{
-  "servers": {
-    "safari": {
+    "daylight": {
       "type": "stdio",
       "command": "npx",
-      "args": ["safari-mcp"]
+      "args": ["-y", "daylight-mcp"],
+      "tools": ["*"]
     }
   }
 }
 ```
-</details>
 
-<details>
-<summary><b>Windsurf</b></summary>
+The older editor-managed `.vscode/mcp.json` uses a top-level `"servers"` key in place of `"mcpServers"`, and no `"tools"`.
 
-Edit `.windsurf/mcp.json` in your project (or `~/.codeium/windsurf/mcp_config.json` globally):
+**Other clients**: run `npx` with the arguments `-y daylight-mcp`.
 
-```json
-{
-  "mcpServers": {
-    "safari": {
-      "command": "npx",
-      "args": ["safari-mcp"]
-    }
-  }
-}
-```
-</details>
+**From a clone**: run `npm install` in the repository, then use `node` with the absolute path of its `index.js` (for example `node /absolute/path/to/daylight/index.js`) in place of `npx -y daylight-mcp`.
 
-<details>
-<summary><b>Cline</b></summary>
+### First run
 
-Open Cline in VS Code → click the MCP icon → **Edit MCP Settings** → add:
+The first time Daylight acts, macOS asks whether the app your MCP client runs in (Terminal, your editor or the agent app) may control Safari. Choose **Allow**. If you chose Don't Allow, turn it on in System Settings → Privacy & Security → Automation.
 
-```json
-{
-  "mcpServers": {
-    "safari": {
-      "command": "npx",
-      "args": ["safari-mcp"]
-    }
-  }
-}
-```
-</details>
+Some tools need two more permissions, also for that app:
 
-<details>
-<summary><b>Continue</b></summary>
+| Permission | Where | Needed for |
+|---|---|---|
+| Accessibility | System Settings → Privacy & Security → Accessibility (named Device Control and Data Access on macOS 27) | `safari_native_click`, `safari_native_hover`, `safari_native_type`, `safari_native_keyboard`, `safari_save_pdf` |
+| Screen Recording | System Settings → Privacy & Security → Screen & System Audio Recording | `safari_screenshot`, `safari_screenshot_element`, `safari_save_pdf` |
 
-Edit `~/.continue/config.yaml` (or `.continue/config.yaml` in workspace):
+macOS checks these permissions, and Automation, for the app your MCP client runs in, which started node, which started Daylight's helper: grant them to that app, never to `daylight-helper`. When the server runs under launchd, with no app above it, grant them to node, the program the job runs, and if a screenshot or native input still fails, to `daylight-helper` too. Ask the agent to run the `safari_doctor` tool: it shows which check fails and names the program to grant.
 
-```yaml
-mcpServers:
-  - name: safari
-    command: npx
-    args:
-      - safari-mcp
-```
-</details>
+### No Safari extension
 
-<details>
-<summary><b>Goose</b></summary>
+Daylight does not use safari-mcp's Safari extension, and you don't need to install it. Every page action goes through AppleScript and Daylight's native helper, the path the overlay and its Stop check take too. The extension could act on pages the overlay could not reach, so Daylight keeps it switched off, and there is nothing to pair. You go without what only the extension could do: closed shadow roots, cross-origin frames (`safari_list_frames` and `safari_evaluate`'s `frame` are refused), some strict-CSP pages, deeper framework state, loading detection, tab receipts (a tool call that passes one is refused) and named Safari profiles. With `SAFARI_PROFILE` set, Daylight exits at startup and says why. Its tabs open in the front Safari window.
 
-Edit `~/.config/goose/config.yaml`:
+## Settings
 
-```yaml
-extensions:
-  safari:
-    name: safari
-    type: stdio
-    cmd: npx
-    args:
-      - safari-mcp
-    enabled: true
-```
-</details>
-
-<details>
-<summary><b>LM Studio</b></summary>
-
-Open LM Studio → **Settings** → **MCP Servers** → **Add Server**:
-
-- **Name:** `safari`
-- **Command:** `npx`
-- **Args:** `safari-mcp`
-</details>
-
-<details>
-<summary><b>Zed</b></summary>
-
-Open Zed → **Settings** → search for "Context Servers" and add:
-
-```json
-{
-  "context_servers": {
-    "safari": {
-      "command": {
-        "path": "npx",
-        "args": ["safari-mcp"]
-      }
-    }
-  }
-}
-```
-</details>
-
-<details>
-<summary><b>Alternative: Homebrew</b></summary>
-
-```bash
-brew install achiya-automation/tap/safari-mcp
-```
-</details>
-
-<details>
-<summary><b>Alternative: from source</b></summary>
-
-```bash
-git clone https://github.com/achiya-automation/safari-mcp.git
-cd safari-mcp && npm install
-```
-</details>
-
----
-
-## Usage Workflow
-
-The recommended pattern for AI agents using Safari MCP:
-
-```
-1. safari_snapshot        → Get page state (accessibility tree)
-2. safari_click/fill/...  → Interact with elements by ref
-3. safari_snapshot        → Verify the result
-```
-
-**Element targeting** — tools accept multiple targeting strategies:
-
-| Strategy | Example | Best for |
-|----------|---------|----------|
-| CSS selector | `#login-btn`, `.submit` | Unique elements |
-| Visible text | `"Sign In"`, `"Submit"` | Buttons, links |
-| Coordinates | `x: 100, y: 200` | Canvas, custom widgets |
-| Ref from snapshot | `ref: "e42"` | Any element from accessibility tree |
-
-> **Tip:** Start with `safari_snapshot` to get element refs, then use refs for precise targeting. This is faster and more reliable than CSS selectors.
-
-After a click or a fill, `safari_snapshot` with `diff: true` returns only the lines that changed since that tab's previous snapshot: `+` lines are new and carry fresh refs, `-` lines are gone. The first call for a tab returns the full snapshot.
-
----
-
-## Running several agents at once
-
-Multiple agents or subagents driving one Safari at the same time will fight over the active tab — unless you run them against a **shared HTTP daemon** instead of one process per client:
-
-```bash
-SAFARI_MCP_HTTP=1 SAFARI_MCP_HTTP_PORT=9225 npx safari-mcp
-```
-
-Then point every client at it:
-
-```json
-{ "mcpServers": { "safari-mcp": { "type": "http", "url": "http://127.0.0.1:9225/mcp" } } }
-```
-
-One daemon, many sessions — and each session gets its **own tab state**. The server keys `activeTabIndex`, the ownership flag and a unique tab marker off the MCP session id, so session A physically cannot read or steer session B's tab.
-
-Two properties make this safe rather than merely tidy:
-
-- **Tab identity is a marker, not an index.** Each session stamps a unique id into the page it opens, so ownership survives navigation *and* survives the user reordering or closing other tabs. An index alone would silently drift onto the wrong tab.
-- **It fails closed.** If a session's marked tab can't be re-found, every tool refuses instead of falling back to whatever tab is in front — because that tab is usually yours:
-
-  ```
-  Tab tracking lost — refusing to fall back to "current tab of window"
-  (would target the user's active tab). Call safari_new_tab to reopen.
-  ```
-
-This also drops process count sharply: ~17 node processes for 17 concurrent sessions becomes 1.
-
-`SAFARI_PROFILE` stays optional — leave it unset and sessions bind to your ordinary Safari windows, cookies and logins intact. Details in [docs/http-transport-design.md](docs/http-transport-design.md).
-
-Prefer stdio (one process per agent) over a persistent daemon? That works too — isolation then comes from the process boundary itself. One caveat: if your client multiplexes agents through [mcporter](https://github.com/openclaw/mcporter), mcporter caches a single MCP client for all of them — whichever transport you pick — so the server never sees distinct sessions and per-session isolation can't engage. [mcporter-lanes](https://pi.dev/packages/mcporter-lanes) (a pi extension by [@maxim](https://github.com/maxim), born out of [#76](https://github.com/achiya-automation/safari-mcp/issues/76)) fixes this upstream: each agent session gets its own daemon dir — and therefore its own safari-mcp — with an idle timeout so processes don't pile up.
-
----
-
-## Acting on a tab you already have open
-
-By default the server touches only tabs it opened itself. Point it at one of yours and it refuses:
-
-```
-Tab safety: refusing "click" — current tab (https://mail.example.com/inbox) was not
-opened by this MCP session. Use safari_new_tab or safari_switch_tab to target your own tab.
-```
-
-That default exists because early versions did click into and close people's tabs. But "read the article I'm looking at" and "fill in the form on my screen" are real, and reopening the page loses the session state that made your tab worth using. Set `SAFARI_MCP_ALLOW_USER_TABS=1` and an **explicit** `safari_switch_tab` adopts the tab instead of refusing it; from then on the session works in it like one of its own, and says so:
-
-```json
-{ "tabIndex": 3, "safeUrl": "https://mail.example.com/inbox", "note": "(user tab, opted-in)" }
-```
-
-What the flag deliberately does *not* do:
-
-- **It unlocks adoption, not the guards.** Only `safari_switch_tab` adopts, and only the tab you named. An ordinary click or navigate still never lands on whatever tab happens to be in front — the server acts on the tab you pointed it at, not the one you wandered to.
-- **`safari_close_tab` still refuses.** Closing is the one action whose cost you cannot undo, so an adopted tab is writable, never disposable. Close it yourself.
-- **Adoption is session-local.** Nothing is written to the shared ownership file, so it ends with the session rather than leaking to the next process on the machine.
-
-`safari_doctor` prints the flag's state, and every operation on an adopted tab logs `(user tab, opted-in)` — so "why did it touch my tab" has an answer instead of being a mystery. Default off; set it only for agents you want working inside your own browsing session. Designed in [#92](https://github.com/achiya-automation/safari-mcp/issues/92).
-
----
-
-## Environment variables
+Set these environment variables in your MCP client's configuration.
 
 | Variable | Default | What it does |
-|----------|---------|--------------|
-| `SAFARI_MCP_HTTP` | off | Run one shared HTTP daemon instead of a process per client (see above). |
-| `SAFARI_MCP_HTTP_PORT` | `9225` | Port for that daemon. |
-| `SAFARI_PROFILE` | unset | Bind sessions to a named Safari profile. Unset = your ordinary windows. |
-| `SAFARI_MCP_ALLOW_USER_TABS` | off | Let `safari_switch_tab` adopt a tab **you** already had open, instead of refusing it (see below). |
-| `MCP_MAX_TABS` | `6` | Tabs one session may keep open. Opening one more closes that session's oldest tab, and `safari_new_tab` names it in `evictedTab` (its receipt). |
-| `SAFARI_MCP_RAISE_ON_NAVIGATE` | off | Let navigation bring Safari to the front, and stop the focus guard from putting your previous app back. |
-| `SAFARI_MCP_TOOLS` | all | `core` registers only the everyday tools (tabs, navigation, snapshot, reading, clicks, forms, evaluate, console, network, doctor), or give a comma list of tool names. For clients that load every tool definition up front. |
-| `SAFARI_MCP_SCREENSHOT_MAX_WIDTH` | unset | Downscale every `safari_screenshot` to this pixel width (Retina captures are 2× the viewport). Per-call `maxWidth` overrides it. |
-| `SAFARI_MCP_KEEPALIVE_TAB` | off | Keep one daemon-served page open in the profile window so Safari never parks the extension worker between commands. |
-| `SAFARI_MCP_OPEN_WINDOW_CMD` | unset | Command run with the profile name when the profile window is absent (e.g. after a reboot). Must open the window without focusing Safari. |
+|---|---|---|
+| `DAYLIGHT_AGENT_NAME` | unset (the pill shows "Agent") | Name shown in the status pill, the menu bar item and its menu, and the Resume dialog. Cut to 24 characters. Give each server its own, to tell their menu bar items apart. |
+| `DAYLIGHT_RISK_MS` | `500` | Extra wait in milliseconds before a risky click, while Stop still works. Clamped to 0–10000; a value that is not a number gives 500. |
+| `DAYLIGHT_RISKY_WORDS` | unset (English built-ins only) | Extra words or phrases that make a click risky, separated by `\|` or `,`. They match as whole words, ignoring case and accents. At most 50, each cut to 40 characters. |
+| `DAYLIGHT_SECRET_WORDS` | unset (English built-ins only) | Extra words that mark a secret field, separated by `\|` or `,`. What is typed into such a field reaches the page only as its length. At most 50, each cut to 40 characters. |
+| `DAYLIGHT_VISUAL` | on | `0` turns the overlay off entirely, and with it the Stop hold (the menu bar item too) and the risky-click wait. New tabs then stay in the background. |
+| `DAYLIGHT_SHOW_TAB` | on | `0` keeps the agent's new tab in the background. By default `safari_new_tab` makes it the current tab of its window, without activating Safari. |
+| `DAYLIGHT_NO_HELPER` | off | `1` never starts the native helper. Scripts then run through a plain `osascript` process (slower), with no native tools and no menu bar item. See [Settings that weaken Stop](SECURITY.md#settings-that-weaken-stop). |
+| `DAYLIGHT_SILENT_INSTALL` | off | `1` (or a CI environment) suppresses the postinstall message. The helper is still re-signed. |
 
-`SAFARI_MCP_RAISE_ON_NAVIGATE=1` is for agents whose whole point is *showing* you a page — a voice assistant answering "open YouTube", a demo driver. Everything else should leave it off: by default Safari MCP works in the background and hands focus back to whatever app you were using, so an agent can drive a page while you keep typing somewhere else.
+For buttons in German, for example:
 
----
+```
+DAYLIGHT_RISKY_WORDS="senden|kaufen|bezahlen|bestellen|löschen|entfernen|bestätigen|veröffentlichen|kündigen|überweisen"
+```
+
+To pass a variable:
+
+- **Claude Code** and **Codex CLI**: one `--env KEY=value` per variable, before `--`, as in `claude mcp add daylight --env DAYLIGHT_AGENT_NAME=Claude -- npx -y daylight-mcp`. Codex also reads a `[mcp_servers.daylight.env]` table in `config.toml`, with lines such as `DAYLIGHT_AGENT_NAME = "Codex"`.
+- **Cursor and VS Code**: an `"env"` object in the server entry, such as `"env": { "DAYLIGHT_AGENT_NAME": "Cursor" }`. Values are strings.
+
+These safari-mcp settings still work in Daylight:
+
+| Variable | Default | What it does |
+|---|---|---|
+| `SAFARI_MCP_HTTP` | off | `1` runs one shared MCP HTTP daemon on loopback instead of one process per client. Start it with `SAFARI_MCP_HTTP=1 npx -y daylight-mcp` and point each client at `http://127.0.0.1:9225/mcp`. Each session has its own Stop; see [HTTP daemon mode](SECURITY.md#http-daemon-mode) for the menu bar item. |
+| `SAFARI_MCP_HTTP_PORT` | `9225` | Port of that daemon. |
+| `SAFARI_MCP_SESSION_IDLE_MIN` | `0` (never) | Ends an HTTP session after this many idle minutes. |
+| `SAFARI_MCP_ALLOW_USER_TABS` | off | `1` lets `safari_switch_tab` adopt a tab you opened yourself. |
+| `MCP_MAX_TABS` | `6` | Tabs one session may keep open. Opening one more closes its oldest. |
+| `SAFARI_MCP_RAISE_ON_NAVIGATE` | off | `1` lets navigation bring Safari to the front. |
+| `SAFARI_MCP_TOOLS` | all | `core`, or a comma-separated list of tool names to register. |
+| `SAFARI_MCP_SCREENSHOT_MAX_WIDTH` | unset | Downscales screenshots to this width in pixels. |
+| `MCP_MEMORY_CHECK_MS` | `60000` | Interval of the WebKit memory check. |
+| `MCP_WEBKIT_LIMIT_MB` | `3000` | WebKit memory above which the oldest agent tab is closed. |
+| `SAFARI_MCP_QUIET` | off | `1` suppresses the startup banner on stderr. |
+| `SAFARI_MCP_SILENT_INSTALL` | off | `1` works like `DAYLIGHT_SILENT_INSTALL`. |
+
+[safari-mcp's README](https://github.com/achiya-automation/safari-mcp/blob/v2.24.2/README.md#environment-variables) describes them in more detail. The bridge ports (`SAFARI_MCP_BRIDGE_PORT`, `SAFARI_MCP_BRIDGE_WS_PORT`) and the extension and profile settings (`SAFARI_MCP_WS_ORIGINS`, `SAFARI_MCP_KEEPALIVE_TAB`, `SAFARI_MCP_NO_AUTO_UPGRADE`, `SAFARI_MCP_THERMAL_*`, `SAFARI_MCP_OPEN_WINDOW_CMD`) have no effect. `MCP_DEBUG` logs wrapped scripts to stderr.
 
 ## Tools (98)
 
+All 98 have the same names and arguments as in safari-mcp 2.24.2, whose [README](https://github.com/achiya-automation/safari-mcp/blob/v2.24.2/README.md#tools-98) documents them in full. The tools that click, hover, type, select, press keys, scroll to an element, upload or drag show the arrow and take an optional `why`, a short purpose shown in the pill. Every tool except those that only read is held by Stop. [Which tools Stop holds](SECURITY.md#which-tools-stop-holds) lists them all.
+
 <details>
-<summary><b>Click to expand the full tool list — organized by category</b></summary>
+<summary><b>The full tool list, by category</b></summary>
 
 ### Navigation (4)
 | Tool | Description |
@@ -418,12 +212,12 @@ What the flag deliberately does *not* do:
 ### Click & Interaction (6)
 | Tool | Description |
 |------|-------------|
-| `safari_click` | Click by CSS selector, visible text, or coordinates |
+| `safari_click` | Click by CSS selector, visible text, ref, or coordinates |
 | `safari_double_click` | Double-click (select word, etc.) |
 | `safari_right_click` | Right-click (context menu) |
 | `safari_hover` | Hover over element |
 | `safari_click_and_wait` | Click + wait for navigation |
-| `safari_click_and_read` | Click then return the updated page — saves a round-trip (React Router + full loads) |
+| `safari_click_and_read` | Click, then return the updated page in the same call |
 
 ### Form Input (11)
 | Tool | Description |
@@ -435,10 +229,10 @@ What the flag deliberately does *not* do:
 | `safari_fill_and_submit` | Fill form + submit in one call |
 | `safari_type_text` | Type real keystrokes (JS-based, no System Events) |
 | `safari_press_key` | Press key with modifiers |
-| `safari_react_select_set` | Set a react-select v5 value via React fiber — bypasses the menu UI |
+| `safari_react_select_set` | Set a react-select v5 value via React fiber, bypassing the menu UI |
 | `safari_react_select_list_options` | List a react-select v5 dropdown's options without opening it |
 | `safari_replace_editor` | Replace all content in a code editor (Monaco, CodeMirror, Ace, ProseMirror) |
-| `safari_verify_state` | Verify an editor's framework-level state matches expected — catch stale DOM before Submit |
+| `safari_verify_state` | Verify an editor's framework-level state matches what is expected, to catch stale DOM before Submit |
 
 ### Screenshots & PDF (3)
 | Tool | Description |
@@ -458,10 +252,10 @@ What the flag deliberately does *not* do:
 | Tool | Description |
 |------|-------------|
 | `safari_list_tabs` | List all tabs (index, title, URL) |
-| `safari_new_tab` | Open new tab (background, no focus steal) |
+| `safari_new_tab` | Open a new tab in the front Safari window, shown there without activating Safari (unless `DAYLIGHT_SHOW_TAB=0` or `DAYLIGHT_VISUAL=0`) |
 | `safari_close_tab` | Close tab |
-| `safari_switch_tab` | Switch to tab by index |
-| `safari_wait_for_new_tab` | Wait for a new tab (e.g. OAuth popup) and auto-switch to it |
+| `safari_switch_tab` | Act in another of this session's tabs, by index, without bringing it forward |
+| `safari_wait_for_new_tab` | Wait for a new tab (e.g. OAuth popup) and switch to it |
 
 ### Wait (2)
 | Tool | Description |
@@ -474,7 +268,7 @@ What the flag deliberately does *not* do:
 |------|-------------|
 | `safari_evaluate` | Execute arbitrary JavaScript, return result |
 | `safari_eval_file` | Execute JavaScript read from a file path (avoids huge inline scripts) |
-| `safari_list_frames` | List every document in the tab (main page + each iframe) with frameId, URL and text length — pass a frameId to `safari_evaluate`'s `frame` to run inside a cross-origin iframe |
+| `safari_list_frames` | safari-mcp's frame list, which needs its extension; in Daylight it only answers that it cannot list frames |
 
 ### Element Inspection (4)
 | Tool | Description |
@@ -488,7 +282,7 @@ What the flag deliberately does *not* do:
 | Tool | Description |
 |------|-------------|
 | `safari_accessibility_snapshot` | Full a11y tree: roles, ARIA, focusable elements |
-| `safari_snapshot` | Accessibility tree with ref IDs for every interactive element — preferred way to see page state |
+| `safari_snapshot` | Accessibility tree with ref IDs for every interactive element, the preferred way to see page state |
 
 ### Drag & Drop (1)
 | Tool | Description |
@@ -498,8 +292,8 @@ What the flag deliberately does *not* do:
 ### File Operations (2)
 | Tool | Description |
 |------|-------------|
-| `safari_upload_file` | Upload file via JS DataTransfer (no file dialog!) |
-| `safari_paste_image` | Paste image into editor (no clipboard touch!) |
+| `safari_upload_file` | Upload file via JS DataTransfer (no file dialog) |
+| `safari_paste_image` | Paste image into editor (clipboard untouched) |
 
 ### Dialog & Window (2)
 | Tool | Description |
@@ -574,21 +368,21 @@ What the flag deliberately does *not* do:
 | `safari_get_indexed_db` | Read IndexedDB records |
 | `safari_css_coverage` | Find unused CSS rules |
 | `safari_analyze_page` | Full page analysis in one call |
-| `safari_doctor` | Diagnose the macOS permission + daemon chain (Apple Events, Accessibility, Screen Recording, codesign) with per-failure fixes |
-| `safari_reload_extension` | Hot-reload the Safari MCP Bridge extension without a manual toggle |
+| `safari_doctor` | Diagnose the macOS permission and helper chain (Apple Events, Accessibility, Screen Recording, codesign) with a fix for each failure |
+| `safari_reload_extension` | safari-mcp's extension reload; in Daylight it only reports that the extension is not in use |
 
 ### Automation (1)
 | Tool | Description |
 |------|-------------|
 | `safari_run_script` | Run multiple actions in a single call (batch) |
 
-### Native Input — CGEvent (4)
+### Native Input (4)
 | Tool | Description |
 |------|-------------|
-| `safari_native_click` | OS-level mouse click (CGEvent, `isTrusted: true`) — bypasses WAF/bot detection when `safari_click` is blocked (405/403) |
-| `safari_native_hover` | OS-level cursor hover — triggers real `:hover`/`mouseenter` for tooltips and obfuscated UIs |
-| `safari_native_type` | Insert text via the real paste pipeline — ProseMirror/Slate/Draft.js process it natively so Submit sends real data |
-| `safari_native_keyboard` | OS-level keypress + modifiers to Safari, no focus steal — reaches React trust-gated handlers (Discord/Slack send) |
+| `safari_native_click` | Trusted click (`isTrusted: true`) through macOS Accessibility, for pages that ignore synthetic clicks |
+| `safari_native_hover` | OS-level cursor hover for real `:hover` / `mouseenter` (tooltips, hover menus) |
+| `safari_native_type` | Real text input: fields through the accessibility tree, rich editors as key events, clipboard untouched |
+| `safari_native_keyboard` | OS-level key press with modifiers, posted to Safari without activating it (the agent's window must be Safari's front window) |
 
 ### iOS & WebKit Validation (4)
 | Tool | Description |
@@ -596,443 +390,59 @@ What the flag deliberately does *not* do:
 | `safari_inspect_viewport` | Validate the `<meta name=viewport>` tag for iOS Safari (device-width, zoom/WCAG, viewport-fit) |
 | `safari_safe_area_insets` | Read live safe-area-inset values + viewport-fit / `env()` usage (notch / Dynamic Island) |
 | `safari_check_pwa` | Audit iOS "Add to Home Screen" / PWA readiness (apple-touch-icon, manifest, theme-color, splash) |
-| `safari_webkit_compat` | Check page CSS against this Safari via `CSS.supports()` — unsupported props, missing `-webkit-` prefixes, known quirks |
+| `safari_webkit_compat` | Check page CSS against this Safari via `CSS.supports()`: unsupported properties, missing `-webkit-` prefixes, known quirks |
 
 </details>
 
----
-
-## Security
-
-Safari MCP runs locally on your Mac with minimal attack surface:
-
-| Aspect | Detail |
-|--------|--------|
-| Network | **No remote connections** — all communication is local (stdio + localhost) |
-| Permissions | macOS system permissions required (Screen Recording for screenshots) |
-| Data | No telemetry, no analytics, no data sent anywhere |
-| Extension | Communicates only with the local profile bridges (`localhost:9224/9228/9232/9236`), validated by Safari |
-| Pairing | The bridge token never leaves your Mac and is not in the app. `npx safari-mcp pair` prints a one-time 8-character code (10 minutes, 5 tries); the bridge hands its token only to an extension origin that presents it |
-| Form secrets | Read tools never return what a password, one-time-code or card field holds (`type="password"`, or `autocomplete` of `current-password`, `new-password`, `one-time-code` or `cc-*`). They report `[redacted N chars]` instead |
-| Code | Fully open source (MIT) — audit every line |
-
----
-
-## Safari MCP vs Alternatives
-
-| Feature | Safari MCP | Chrome DevTools MCP | Playwright MCP |
-|---------|:----------:|:-------------------:|:--------------:|
-| CPU/Heat | 🟢 Minimal | 🔴 High | 🟡 Medium |
-| Your logins | ✅ Yes | ✅ Yes | ❌ No |
-| macOS native | ✅ WebKit | ❌ Chromium | ❌ Chromium/WebKit |
-| Browser dependencies | None | Chrome + debug port | Playwright runtime |
-| Tools | 98 | ~30 | ~25 |
-| File upload | JS (no dialog) | CDP | Playwright API |
-| Image paste | JS (no clipboard) | CDP | Playwright API |
-| Focus steal | ❌ Background | ❌ Background | ❌ Headless |
-| Network mocking | ✅ | ❌ | ✅ |
-| Lighthouse | ❌ | ✅ | ❌ |
-| Performance trace | ❌ | ✅ | ❌ |
-
-> **Tip:** Use Safari MCP for daily browsing tasks (95% of work) and Chrome DevTools MCP only for Lighthouse/Performance audits.
-
-### vs Apple's Official Safari MCP (safaridriver)
-
-In July 2026 Apple shipped an **official** Safari MCP server built on `safaridriver` — first in Safari Technology Preview 247, and in stable Safari since 27.0. That's great validation for the category — and it's built for a different job. Apple's server drives an **isolated WebDriver automation session** for debugging; safari-mcp drives the **real Safari you're already logged into**.
-
-On macOS 27.0 with Safari 27.0, `safaridriver --help` lists `--mcp` and its `tools/list` answers with 17 entries (verified 2026-09-15); Safari 26.5.2 had no `--mcp` (verified 2026-07-23). Check your own machine with `safaridriver --help | grep mcp`.
-
-> **Running both?** Apple's setup guide registers its server under the name `safari-mcp` (`claude mcp add safari-mcp -- /usr/bin/safaridriver --mcp`) — the same name as this package. Give one of them a different name, e.g. `claude mcp add safari-webdriver -- /usr/bin/safaridriver --mcp`, so your client doesn't overwrite one with the other or leave you guessing which server answered.
-
-| | 🦁 safari-mcp *(this repo)* | Apple `safaridriver --mcp` |
-|---|:---:|:---:|
-| **Your real logins / cookies** | ✅ Your actual Safari | ⚠️ Isolated automation session — no access to AutoFill or browsing activity |
-| **Runs on** | ✅ Stable Safari, every Mac | ⚠️ Safari 27 or later, or Safari Technology Preview 247+ |
-| **Background (no focus steal)** | ✅ Yes | ❌ Dedicated window with a "controlled by automation" banner |
-| **Page sees `navigator.webdriver`** | ✅ `false` — an ordinary tab | ⚠️ `true` — required of every WebDriver session |
-| **Tools** | **98** | 17 |
-| **Storage** (cookies, localStorage, IndexedDB) | ✅ 10 tools | ❌ |
-| **Network mocking + throttling** | ✅ Yes | ❌ Read-only network inspection |
-| **Device emulation** (iPhone, iPad) | ✅ Yes | ⚠️ Viewport + media type only |
-| **Setup** | `npx safari-mcp` | Enable "Allow remote automation and external agents" in Safari's Developer settings, then point your client at `safaridriver --mcp` |
-| **Official Apple support** | ❌ Community (MIT) | ✅ Apple, WebDriver-standard |
-
-> **About that `navigator.webdriver` row:** the WebDriver standard requires every remote-controlled session to report `true`, so Apple's server does. safari-mcp evaluates JavaScript in an ordinary tab, so it reads `false` (checked on Safari 27.0, 2026-09-17). That is the difference if a site refuses WebDriver traffic. It is not an anti-detection feature — nothing else about the browser is disguised, and your real logins are in use, so treat every page as if it knows exactly who you are.
-
-> **When Apple's server is the right pick:** you specifically want a clean-room, WebDriver-standard session for compatibility debugging on Safari 27 or later. **For everything else — daily automation on the browser you're already signed into, in the background — safari-mcp is built for exactly that.**
-
-### Why Safari MCP and Not the Other Safari MCP Projects?
-
-There are several "safari-mcp" projects floating around. Here's how they compare:
-
-| Feature | **🦁 safari-mcp** *(this repo)* | [lxman/safari-mcp-server](https://github.com/lxman/safari-mcp-server) | [Epistates/MCPSafari](https://github.com/Epistates/MCPSafari) | [HayoDev/safari-devtools-mcp](https://github.com/HayoDev/safari-devtools-mcp) |
-|---------|:------------------------------:|:----------------------:|:------------:|:----------------------:|
-| **Tools** | **98** | ~10 | 23 | ~15 |
-| **Install** | `npx safari-mcp` | Manual | Binary | `npx` |
-| **Engine** | **Dual** (Extension + AppleScript) | WebDriver | Extension only | DevTools Protocol |
-| **Keeps your real Safari logins** | ✅ Yes | ⚠️ Limited | ✅ Yes | ❌ Debug session |
-| **Background (no focus steal)** | ✅ Yes | ❌ No | ⚠️ Sometimes | ✅ Yes |
-| **Storage tools** (cookies, localStorage, IndexedDB) | **10** | 0 | 0 | 2 |
-| **Data extraction** (tables, meta, images, links) | **4** | 0 | 0 | 0 |
-| **Network mocking** | ✅ Yes | ❌ No | ❌ No | ❌ No |
-| **Device emulation** (iPhone, iPad, Pixel) | ✅ Yes | ❌ No | ❌ No | ❌ No |
-| **File upload** (no dialog) | ✅ JS DataTransfer | ❌ No | ❌ No | ❌ No |
-| **Image paste** (no clipboard touch) | ✅ Yes | ❌ No | ❌ No | ❌ No |
-| **PDF export** | ✅ Yes | ❌ No | ❌ No | ❌ No |
-| **Console capture** | **4 tools** | 0 | 1 | 1 |
-| **Performance metrics + Web Vitals** | ✅ Yes | ❌ No | ❌ No | ⚠️ Partial |
-| **Active maintenance** | ✅ Multiple releases/week | 🟡 Sporadic | 🟡 Slow | 🟡 Slow |
-| **License** | **MIT** | MIT | None specified | MIT |
-| **In MCP Registry** | ✅ | ❌ | ❌ | ✅ |
-| **In Awesome MCP** | ✅ | ❌ | ❌ | ❌ |
-
-> **TL;DR** — if you want the most complete Safari MCP with the smoothest install, the most tools, and active maintenance, **this is the one**.
-
----
-
-## Architecture
-
-Safari MCP uses a **dual-engine** architecture — the Extension is preferred for speed and advanced capabilities, with AppleScript as an always-available fallback:
+## How it works
 
 ```
-Claude/Cursor/AI Agent
-        ↓ MCP Protocol (stdio)
-   Safari MCP Server (Node.js)
-        ↓                    ↓
-   Extension (HTTP)     AppleScript + Swift daemon
-   (~5-20ms/cmd)        (~5ms/cmd, always available)
-        ↓                    ↓
-   Content Script       do JavaScript in tab N
-        ↓                    ↓
-   Page DOM ←←←←←←←←←← Page DOM
+MCP client ──stdio──▶ daylight-mcp (Node.js)
+                        │  visual-cursor.mjs: check Stop → draw the arrow → wait → check Stop → act → ✓ / ✗
+                        ▼
+                      daylight-helper (Swift), or osascript
+                        │  Apple Events: do JavaScript, native input
+                        ▼
+                      the agent's tab in your Safari, with the overlay
 ```
 
-**Key design decisions:**
-- **Dual engine with automatic fallback** — Extension is preferred; if not connected, AppleScript handles everything seamlessly
-- **Persistent Swift helper** — one long-running process instead of spawning per command (16x faster)
-- **Tab-indexed operations** — all JS runs on a specific tab by index, never steals visual focus
-- **JS-first approach** — typing, clicking, file upload all use JavaScript events (no System Events keyboard conflicts)
-- **No `activate`** — Safari is never brought to foreground
+For each tool call, Daylight runs JavaScript in the agent's Safari tab through AppleScript's `do JavaScript`, sent by a long-running Swift helper, `daylight-helper`, which also posts native input. The overlay, `visual-cursor.mjs`, takes the same path, in the order shown above; the arrow glides to its target in 80 to 260 ms.
 
----
+Corner brackets lock onto a click target, a ring marks the click, a box marks a field, keys show as keycaps, and a thin blue frame marks the page. After ✓ or ✗ the pill shows "Thinking…".
 
-## Safari Extension (Optional)
+The overlay lives in a closed shadow root in the page's top layer, above modal dialogs. It is hidden from assistive technology and takes no clicks except on its Stop button. It works with a strict Content Security Policy or Trusted Types, on right-to-left pages and inside shadow roots, but it runs in the page's own JavaScript world (see [Safety notes](#safety-notes)).
 
-The Safari MCP Extension is **optional but recommended**. Without it, ~80% of functionality works via AppleScript alone. The extension adds capabilities that AppleScript cannot provide:
+Stop is kept by the page and by the server, which refuses every later page action once it has read a Stop. The menu bar item is a second helper process, `daylight-helper --stop-button`. It ends with the server, and its Stop with it.
 
-### What the Extension Adds
+Everything stays on your Mac: no telemetry, no update check, and no network connections of Daylight's own except on loopback, for the optional HTTP daemon.
 
-| Capability | With Extension | AppleScript Only |
-|-----------|:--------------:|:----------------:|
-| Closed Shadow DOM (Reddit, Web Components) | ✅ Full access | ❌ Invisible |
-| Strict CSP sites | ✅ Bypasses via MAIN world | ❌ Often blocked |
-| React/Vue/Angular state manipulation | ✅ Deep (Fiber, ProseMirror) | ⚠️ Basic |
-| Loading state detection (spinners, skeletons) | ✅ Smart detection | ❌ No |
-| Dialog handling (alert/confirm) | ❌ | ✅ Only AppleScript |
-| Native OS-level click (CGEvent) | ❌ | ✅ Only AppleScript |
-| PDF export | ❌ | ✅ Only AppleScript |
+## Limitations
 
-> **When do you need the extension?** If you're automating modern SPAs with closed shadow DOM (e.g., Reddit), sites with strict Content Security Policy, or framework-heavy editors (Draft.js, ProseMirror, Slate).
+- macOS 13 or later and Safari only. Safari Technology Preview is a separate app and is not supported.
+- Keep the agent's Safari window visible to watch it work. The overlay draws inside the page, and Safari pauses animation in hidden tabs and windows. `safari_switch_tab` does not bring a tab to the front of its window, so after a switch the agent may work in a tab you cannot see. Use the menu bar Stop there.
+- Each running Daylight server has its own menu bar item, for that server's agents (in HTTP daemon mode, all of its sessions).
+- Native keys, and typing into rich editors, need the agent's window to be Safari's front window; otherwise they are refused, never sent somewhere else.
 
-### Installing the Extension
-
-No Xcode needed. The app is signed with a Developer ID and notarized by Apple.
-
-1. **Download** [`Safari-MCP.app.zip`](https://github.com/achiya-automation/safari-mcp/releases/latest/download/Safari-MCP.app.zip) from the latest release, unzip it, and move **Safari MCP.app** to `/Applications`.
-2. **Open the app once.** That registers the extension with Safari. Click **Quit and Open Safari Settings…**.
-3. **Turn it on** in Safari → Settings → Extensions → **Safari MCP Bridge**. When Safari asks, allow it on every website: it needs page access to run commands, and it talks only to the local bridge. If you use Safari profiles, turn it on in each profile you automate (Settings → Profiles → *profile* → Extensions).
-4. **Pair it.** With your MCP client running (it starts safari-mcp), run:
-
-   ```bash
-   npx safari-mcp pair
-   ```
-
-   Click the Safari MCP button in Safari's toolbar, enter the code, and click **Pair**. The badge changes from **PAIR** to **ON**. A code works once and expires after 10 minutes. Each Safari profile pairs once, so run the command again for the next profile.
-
-To update, download the new zip when a release says the extension changed and replace the app. The pairing stays.
-
-The extension connects to the first local bridge whose declared Safari profile matches its own. The default bridge ports are `9224`, `9228`, `9232`, and `9236`; a single-profile setup normally uses `9224`.
-
-<details>
-<summary><b>Building the extension from source (contributors)</b></summary>
-
-A build from source needs Xcode (free in the App Store). The npm package does not include the `xcode/` directory, so clone the repository:
+## Development
 
 ```bash
-# 1. Clone the repo
-git clone https://github.com/achiya-automation/safari-mcp.git
-cd safari-mcp
-
-# 2. Build a clean, Apple Development-signed app
-# If needed, first choose your Team in Xcode → Signing & Capabilities.
-xcodebuild -project "xcode/Safari MCP/Safari MCP.xcodeproj" \
-  -scheme "Safari MCP (macOS)" -configuration Release \
-  -allowProvisioningUpdates clean build
-
-# 3. Locate the signed app
-APP_PATH=$(find ~/Library/Developer/Xcode/DerivedData/Safari_MCP-*/Build/Products/Release -name "Safari MCP.app" -maxdepth 2 | head -1)
-
-# 4. Re-sign safari-helper with the Apple Events entitlement
-# (helps macOS surface the TCC Automation prompt reliably).
-# Keep the stable identifier: macOS keys the Accessibility grant to it.
-codesign --sign - --force --identifier com.achiya-automation.safari-mcp \
-  --entitlements safari-helper.entitlements safari-helper
-
-# 5. Open the app (needed once so Safari registers the extension)
-open "$APP_PATH"
+npm install                  # dev dependencies; also re-signs the helper
+npm test                     # unit tests
+npm run lint                 # ESLint (CI fails only on no-undef)
+sh e2e/run.sh                # end-to-end tests in your real Safari, see e2e/README.md
+sh scripts/build-helper.sh   # rebuild daylight-helper after changing daylight-helper.swift
 ```
 
-A local build embeds this Mac's bridge token (`~/.safari-mcp-bridge-token`) as a private resource, so it connects without pairing. Pairing still works on a local build and takes precedence over the built-in token.
+Rebuild the committed universal `daylight-helper` only with `scripts/build-helper.sh`: a bare `swiftc` build runs only on Macs like the one that built it. More in [CONTRIBUTING.md](CONTRIBUTING.md).
 
-> **Do not ad-hoc re-sign `Safari MCP.app` with `codesign --deep --sign -`.** That replaces the Apple Development identity on the wrapper and embedded extension; current Safari can then silently disable or mark the extension as removed. If a previous build was ad-hoc signed, run the `clean build` command above again.
+## Credits
 
-Alternatively, open `xcode/Safari MCP/Safari MCP.xcodeproj` directly in Xcode, select your Apple ID under Signing & Capabilities, and click Run. A free personal Apple Developer account is sufficient for local use.
-
-Then in Safari:
-1. Safari → Settings → Advanced → enable **Show features for web developers**
-2. Safari → Settings → Developer → **Allow unsigned extensions** (required each Safari restart)
-3. Safari → Settings → Extensions → enable **Safari MCP Bridge**
-
-> **Note:** "Allow unsigned extensions" resets every time Safari restarts. You'll need to re-enable it in Safari → Settings → Developer after each restart. The extension itself stays installed. The downloaded, notarized app does not need this setting.
-
-Maintainers publish the downloadable app with `scripts/release-app.sh`, which archives without a bridge token, exports with a Developer ID, notarizes, staples, and attaches `Safari-MCP.app.zip` to the GitHub release.
-
-</details>
-
-**Toolbar icon status:**
-- **ON** — connected to MCP server
-- **PAIR** — not paired yet, or the bridge no longer accepts its pairing: run `npx safari-mcp pair` and enter the code in the popup
-- **OFF** — manually disabled via popup
-- *(no badge)* — server not running, will auto-reconnect
-
----
-
-## macOS Permissions
-
-Safari MCP needs these one-time permissions:
-
-| Permission | Where | Why |
-|-----------|-------|-----|
-| JavaScript from Apple Events | Safari → Settings → Developer | Required for `do JavaScript` |
-| Automation → Safari | System Settings → Privacy & Security → Automation | Required for all AppleScript-backed tools |
-| Screen Recording | System Settings → Privacy & Security → Screen & System Audio Recording | Required for `safari_screenshot` without the extension, and for `safari_save_pdf` |
-| Accessibility (safari-helper) | System Settings → Privacy & Security → Accessibility (named **Device Control and Data Access** on macOS 27) | Required for `safari_native_click`, `safari_native_keyboard`, `safari_native_hover` and `safari_save_pdf` |
-
-### Granting Accessibility to safari-helper (required for `safari_native_*`)
-
-The `safari_native_click`, `safari_native_keyboard` and `safari_native_hover` tools inject OS-level `CGEvent` events into Safari without stealing focus. macOS requires the underlying helper binary to be approved in **Accessibility** before those events can reach a non-frontmost window.
-
-1. Open **System Settings → Privacy & Security → Accessibility** (on macOS 27 the pane is named **Device Control and Data Access**).
-2. Click `+` (unlock with your password if needed).
-3. Navigate to the helper binary and add it:
-   - npm global install: `$(npm root -g)/safari-mcp/safari-helper`
-   - npx / project install: `./node_modules/safari-mcp/safari-helper`
-   - From source clone: `/path/to/safari-mcp/safari-helper`
-4. Make sure the toggle next to it is **ON**.
-
-The postinstall script re-signs the helper with a stable identifier (`com.achiya-automation.safari-mcp`) so this permission survives future upgrades — without that step, every `npm update` would silently revoke approval because the binary's adhoc-signed identifier changes per build.
-
-If `safari_native_click` reports success but the page doesn't react (no `isTrusted: true` click events fire), the helper is most likely missing this approval. The `safari_*` (non-`native_`) tools don't need it.
-
-### Granting Automation → Safari (important for IDE users)
-
-macOS TCC grants Automation permission to the **parent process** that spawns the MCP server, not to `safari-mcp` itself. So you need to grant **Automation → Safari** to the app that runs Claude Code / Cursor / Windsurf — typically **Visual Studio Code** or **Terminal**.
-
-If the permission dialog never appears automatically, run this command once from a Terminal that already has Automation permission:
-
-```bash
-osascript -e 'tell application "Safari" to get URL of current tab of window 1'
-```
-
-That call registers the Terminal app in the Automation database and then triggers the prompt for Safari. After you approve it, subsequent MCP calls from any child process chain will work.
-
----
-
-## Troubleshooting
-
-| Issue | Fix |
-|-------|-----|
-| "AppleScript error" | Enable "Allow JavaScript from Apple Events" in Safari → Settings → Developer |
-| "Not authorized to send Apple events to Safari" | Grant Automation → Safari to your IDE (see above) |
-| "Not authorized" after `npm update` | Updating changes the binary's cdhash — macOS silently revokes Automation permission. Re-run the `osascript` one-liner above to re-grant it |
-| `safari_native_click` reports success but page doesn't react | Add `safari-helper` to **System Settings → Privacy & Security → Accessibility** (see [Granting Accessibility](#granting-accessibility-to-safari-helper-required-for-safari_native_) above). Confirm by attaching a `click` listener with `{capture:true}` in the page console — without the grant, no `isTrusted: true` event fires |
-| Screenshots empty | Grant Screen & System Audio Recording to Terminal/VS Code — or, when safari-mcp runs as a LaunchAgent, to the `node` binary itself (a Homebrew node upgrade changes its path, so re-grant after upgrading). `safari_doctor` names the exact binary |
-| Extension missing after enabling "Allow unsigned extensions" (macOS 27) | Known macOS 27.0 issue (183044008): with the setting on, rebuild the extension app (see [Installing the Extension](#installing-the-extension)) and it appears |
-| Popup says **Not paired** or **Pairing needed** | Run `npx safari-mcp pair` while your MCP client is running and enter the code in the popup. "Pairing needed" means the bridge's token changed since the last pairing (for example, `~/.safari-mcp-bridge-token` was deleted) |
-| Popup says the server is **too old to pair** | Your MCP client runs a safari-mcp from before pairing existed. Update it (`npx safari-mcp@latest`) and restart the client |
-| Tab not found | Call `safari_list_tabs` to refresh tab indices |
-| Hebrew keyboard issues | All typing uses JS events — immune to keyboard layout |
-| HTTPS blocked | `safari_navigate` auto-tries HTTPS first, falls back to HTTP |
-| Safari steals focus | Ensure you're on latest version — `newTab` restores your active tab |
-
----
-
-## FAQ
-
-<details>
-<summary><b>Does it work with Safari Technology Preview?</b></summary>
-
-No. Every AppleScript path targets `application "Safari"` and the native helper looks for the bundle id `com.apple.Safari`, so STP (`com.apple.SafariTechnologyPreview`) is a different application that safari-mcp never addresses. Run it against stable Safari.
-
-Note that Apple's *own* `safaridriver --mcp` server is the one that needs STP 247+ (or Safari 27+) — see [Safari MCP vs Alternatives](#safari-mcp-vs-alternatives). The two are unrelated.
-</details>
-
-<details>
-<summary><b>Can it handle private/incognito tabs?</b></summary>
-
-Not as a supported mode, and it is untested. No tool opens a private window, and Safari disables extensions in Private Browsing unless you turn each one on explicitly, so the extension bridge — and everything in the "With Extension" column of [Safari Extension (Optional)](#safari-extension-optional) — is off there by default.
-
-If you want an isolated identity, use a separate Safari **profile** instead: profile windows are a first-class concept here (see [Running several agents at once](#running-several-agents-at-once)).
-</details>
-
-<details>
-<summary><b>Does it work with multiple Safari windows?</b></summary>
-
-Yes. Tab lookups walk `every window` rather than assuming window 1, and a tab is pinned by its window's `(index, tabCount)` pair, because an index on its own is ambiguous once two windows are open. Profile windows are recognised by Safari's `ProfileName — Tab Title` window naming.
-
-The reliable handle is still the **receipt** that `safari_new_tab` returns: pass it to every later call and the tab is addressed directly, no matter how many windows move around it.
-</details>
-
-<details>
-<summary><b>What macOS versions are supported?</b></summary>
-
-Any macOS with Safari — the package declares `"os": ["darwin"]` and no minimum OS, and there is no version gate in the code. Node.js 20+ is the hard requirement (`"engines": { "node": ">=20" }`).
-
-Two places where the OS does matter in practice:
-- On **macOS 27** the Accessibility pane is renamed **Device Control and Data Access** — same grant, new name (see [macOS Permissions](#macos-permissions)).
-- Safari 26 and 27 changed several web-platform behaviours that specific tools account for; those are handled, not blocked.
-</details>
-
-<details>
-<summary><b>Can I run multiple instances simultaneously?</b></summary>
-
-Yes — that is what [Running several agents at once](#running-several-agents-at-once) covers. Each session owns its own tabs, and ownership is tracked per session rather than by tab index, so one agent cannot act on (or close) a tab another agent owns.
-
-One process binds the extension bridge port; the others proxy through it and take the port over if that process exits.
-</details>
-
-<details>
-<summary><b>Do I need to keep Safari in the foreground?</b></summary>
-
-No. `safari_new_tab` opens a **background** tab and never steals focus, and the few commands macOS forces an implicit activate on restore your previous frontmost app afterwards — with a guard that leaves focus alone if you were typing in Safari yourself a moment earlier.
-
-The two exceptions are the deliberately native tools — `safari_native_click`, `safari_native_keyboard`, `safari_native_hover` — which post real OS events and therefore land wherever the frontmost window is. Do not use those while you are working in another Safari tab.
-</details>
-
-<details>
-<summary><b>How does it interact with Safari extensions?</b></summary>
-
-Your existing extensions keep running normally; safari-mcp drives the same Safari you use, so content blockers and password managers behave exactly as they do for you.
-
-safari-mcp also ships **its own optional extension**. Without it roughly 80% of the tools still work over AppleScript alone; with it you additionally get closed shadow DOM, strict-CSP sites, deep framework state and loading-state detection. Dialog handling, native clicks and PDF export go the other way — those are AppleScript-only. The full split is in [Safari Extension (Optional)](#safari-extension-optional).
-</details>
-
-<details>
-<summary><b>What happens if "Allow JavaScript from Apple Events" is not enabled?</b></summary>
-
-Anything that evaluates JavaScript fails — `safari_evaluate`, `safari_read_page`, form filling, extraction — while pure AppleScript actions such as opening or switching tabs still work. That is the usual cause of "it opens the tab but reads nothing".
-
-Turn it on in **Safari → Settings → Advanced → Show features for web developers**, then **Safari → Settings → Developer → Allow JavaScript from Apple Events**. Both are listed under [Prerequisites](#prerequisites). `safari_doctor` walks the rest of the chain (Automation, native helper, Accessibility, Screen Recording) and names this setting in its fix hint — but its Apple Events check only counts windows, which Automation permission alone satisfies, so it will not fail on this one for you.
-</details>
-
-## Works With
-
-Safari MCP works with any MCP-compatible client:
-
-| Client | Status |
-|--------|--------|
-| [Claude Code](https://claude.ai/claude-code) | ✅ Tested daily |
-| [Claude Desktop](https://claude.ai/download) | ✅ Tested |
-| [Cursor](https://cursor.sh) | ✅ Tested |
-| [Windsurf](https://codeium.com/windsurf) | ✅ Compatible |
-| [VS Code + Continue](https://continue.dev) | ✅ Compatible |
-
----
-
-## Contributing
-
-PRs welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for setup instructions.
-
-The codebase is two files:
-- `safari.js` — Safari automation layer (AppleScript + JavaScript)
-- `index.js` — MCP server with tool definitions
-
----
-
-## Sponsors
-
-Safari MCP is free and open source. If it saves you time or CPU cycles, consider supporting its development:
-
-<a href="https://paypal.me/achiyaC123"><img src="https://img.shields.io/badge/Sponsor-PayPal-blue?logo=paypal" alt="Sponsor via PayPal"></a>
-
-Your support funds:
-- 🧪 Testing across macOS versions and Safari releases
-- 🛠️ New tools and features
-- 📖 Documentation and examples
-
-[Become the first sponsor!](https://paypal.me/achiyaC123)
-
----
-
-## Commercial Support
-
-**Need Safari MCP integrated into your product or agent stack?** [Achiya Automation](https://achiya-automation.com/en/blog/safari-mcp-browser-automation/) offers:
-
-- **Priority bug fixes** and custom tool development for your use case
-- **Integration consulting** — wiring Safari MCP into production agent systems (Claude, Cursor, n8n, custom)
-- **Private deployment support** — multi-user Safari MCP, non-standard macOS environments, CI/CD
-- **Training workshops** for engineering teams adopting MCP-based automation
-
-Built by the author of Safari MCP. [Start a conversation →](https://achiya-automation.com/en/contact/)
-
----
-
-## What agents unlock with Safari MCP
-
-When an AI agent drives Safari MCP, it gets things a headless browser can't:
-
-- **Real authenticated sessions** — Gmail, GitHub, Ahrefs, Slack, banking dashboards are all already logged in
-- **Framework-aware form filling** — `safari_fill_and_submit` calls React/Vue/Angular setters natively, no guessing whether `input` events fired
-- **Background operation** — the agent works in parallel while you keep using your Mac
-- **One MCP call per workflow** — `safari_run_script` batches navigation + clicks + extraction into a single roundtrip
-
-The pattern holds across models: **drive the browser the human already trusts** — you inherit logins, cookies, extensions, and the user's exact environment in one step.
-
----
-
-## Community
-
-**6,000+ monthly npm downloads** — developers are building AI agents on macOS with Safari MCP.
-
-- [GitHub Discussions](https://github.com/achiya-automation/safari-mcp/discussions) — ask questions, share use cases
-- [Issues](https://github.com/achiya-automation/safari-mcp/issues) — bug reports and feature requests
-- [![Good First Issues](https://img.shields.io/github/issues/achiya-automation/safari-mcp/good%20first%20issue?color=7057ff&label=good%20first%20issues)](https://github.com/achiya-automation/safari-mcp/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) — start contributing
-
----
-
-## Ecosystem
-
-Other macOS MCP servers that complement Safari MCP:
-
-| Project | What it does | When to use |
-|---------|-------------|-------------|
-| [mcp-server-macos-use](https://github.com/mediar-ai/mcp-server-macos-use) | OS-level macOS automation (accessibility, screen control) | System-wide interactions beyond Safari |
-| [chrome-devtools-mcp](https://github.com/anthropics/chrome-devtools-mcp) | Chrome DevTools Protocol | Lighthouse audits, Chrome-specific performance traces |
-
-> Using Safari MCP alongside Chrome DevTools MCP? Safari handles 95% of daily browsing (zero overhead), Chrome handles the 5% that needs Lighthouse or Chrome-specific traces.
-
----
-
-## Listed On
-
-[![Glama](https://glama.ai/mcp/servers/achiya-automation/safari-mcp/badges/score.svg)](https://glama.ai/mcp/servers/achiya-automation/safari-mcp) [![MCP Registry](https://img.shields.io/badge/MCP-Registry-purple)](https://registry.modelcontextprotocol.io/) [![MCP Scoreboard](https://mcpscoreboard.com/badge/05977769-8762-4e89-aff3-a0c5776843bb.svg)](https://mcpscoreboard.com/server/05977769-8762-4e89-aff3-a0c5776843bb/) [![CI](https://github.com/achiya-automation/safari-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/achiya-automation/safari-mcp/actions/workflows/ci.yml)
-
----
+Daylight is a fork of [safari-mcp](https://github.com/achiya-automation/safari-mcp) by Achiya Cohen (MIT), based on safari-mcp 2.24.2. The tools, the AppleScript engine, the tab-safety model and the native helper come from safari-mcp. Daylight adds the overlay, Stop and Resume, and the changes listed in [CHANGELOG.md](CHANGELOG.md), which also keeps safari-mcp's own history.
 
 ## License
 
-MIT — use it however you want.
+MIT. See [LICENSE](LICENSE), which keeps safari-mcp's copyright notice next to Daylight's.
 
 ---
 
-Built by **[Achiya Automation](https://achiya-automation.com)** — automation & AI agents for business.
+Safari is a trademark of Apple Inc., registered in the U.S. and other countries and regions. macOS, AppleScript and Xcode are trademarks of Apple Inc. Daylight is not affiliated with or endorsed by Apple.
